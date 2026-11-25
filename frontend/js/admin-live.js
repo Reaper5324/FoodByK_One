@@ -1022,7 +1022,7 @@ const initializeAdminLive = async () => {
         try { staffAudioContext = new AudioContext(); staffAudioContext.resume().catch(() => {}); } catch (_) {}
     }, { passive: true });
     const checkUnacknowledgedStaffOrders = async () => {
-        if (role === "customer" || staffAcknowledgementInFlight) return;
+        if (role !== "staff") return;
         const result = await apiGet("/staff/orders/unacknowledged");
         if (!result?.success || !Array.isArray(result.data)) return;
         const pending = result.data;
@@ -2188,17 +2188,33 @@ const initializeAdminLive = async () => {
     if (password) password.closest(".form-group")?.replaceChildren(document.createTextNode("A secure account setup link is emailed to the new staff member."));
     try {
         if (pageLoaders[page]) await pageLoaders[page]();
-        if (role === "staff" || role === "admin") {
+        if (role === "staff") {
             await installStaffPush();
             await checkUnacknowledgedStaffOrders();
-            staffOrderPoller = window.setInterval(() => {
-                if (document.visibilityState !== "visible") return;
-                checkUnacknowledgedStaffOrders();
+            const refreshStaffOrders = async () => {
+                if (document.visibilityState !== "visible" || staffAcknowledgementInFlight) return;
+                staffAcknowledgementInFlight = true;
+                try {
+                await checkUnacknowledgedStaffOrders();
                 const focusedOrderControl = document.activeElement?.closest(
                     "#ordersTable, #orderSearch, .filter-buttons, .order-view-tabs, #ordersPreviousPage, #ordersNextPage, #orderModal"
                 );
-                if (page === "orders.html" && !focusedOrderControl) loadOrders();
-            }, 30000);
+                if (page === "orders.html" && !focusedOrderControl) await loadOrders();
+                } finally {
+                    staffAcknowledgementInFlight = false;
+                }
+            };
+            // Keep the pending-order alert check active across staff pages. Only the
+            // orders page refreshes its full list and analytics inside refreshStaffOrders.
+            staffOrderPoller = window.setInterval(refreshStaffOrders, 60000);
+            document.addEventListener("visibilitychange", () => {
+                window.clearInterval(staffOrderPoller);
+                if (document.visibilityState === "visible") {
+                    refreshStaffOrders();
+                    staffOrderPoller = window.setInterval(refreshStaffOrders, 60000);
+                }
+            });
+            window.addEventListener("pagehide", () => window.clearInterval(staffOrderPoller), { once: true });
         }
         if (initialDataLoadError) {
             showLoadingError("Live data could not be loaded. Check your connection, then try again.");
@@ -2212,9 +2228,33 @@ const initializeAdminLive = async () => {
         isInitialPageLoad = false;
     }
     if (page === "support-tickets.html") {
-        window.setInterval(() => {
-            if (document.visibilityState === "visible") loadSupportTickets(true);
-        }, 30000);
+        let supportRefreshTimer = null;
+        let supportRefreshInFlight = false;
+        const refreshSupportTickets = async (silent = true) => {
+            if (supportRefreshInFlight) return;
+            supportRefreshInFlight = true;
+            try { await loadSupportTickets(silent); }
+            finally { supportRefreshInFlight = false; }
+        };
+        const scheduleSupportRefresh = () => {
+            window.clearTimeout(supportRefreshTimer);
+            if (document.visibilityState !== "visible") return;
+            supportRefreshTimer = window.setTimeout(async () => {
+                await refreshSupportTickets(true);
+                scheduleSupportRefresh();
+            }, 60000);
+        };
+        document.addEventListener("visibilitychange", () => {
+            window.clearTimeout(supportRefreshTimer);
+            if (document.visibilityState === "visible") {
+                refreshSupportTickets(true).finally(scheduleSupportRefresh);
+            }
+        });
+        document.getElementById("supportStatusFilter")?.addEventListener("change", () => {
+            refreshSupportTickets(false);
+        });
+        window.addEventListener("pagehide", () => window.clearTimeout(supportRefreshTimer), { once: true });
+        scheduleSupportRefresh();
     }
     document.getElementById("slotDate")?.addEventListener("change", loadReviewSlots);
     document.getElementById("slotSelect")?.addEventListener("change", () => {
@@ -2222,7 +2262,6 @@ const initializeAdminLive = async () => {
         if (button) button.disabled = !document.getElementById("slotSelect")?.value;
     });
     document.getElementById("reportPeriod")?.addEventListener("change", loadReports);
-    document.getElementById("supportStatusFilter")?.addEventListener("change", () => loadSupportTickets());
 
     const updatePromotionValueUI = () => {
         const type = document.getElementById("promotionType")?.value;

@@ -10,9 +10,15 @@ class AddressService {
     private const MAX_POSTAL_CODE_LENGTH = 20;
     private const MAX_LABEL_LENGTH = 50;
 
+    private function collectionOnly(): bool {
+        return !BusinessSettings::current()->delivery_enabled;
+    }
+
     // Keep a customer's default address at the top of the list.
     public function listForCustomer(int $customerId, bool $onlyEligible = false): array {
         $addresses = Address::findBy('customer_id', $customerId);
+
+        if ($this->collectionOnly()) return $this->success([]);
 
         if ($onlyEligible) {
             $deliveryService = new DeliveryService();
@@ -32,6 +38,7 @@ class AddressService {
     }
 
     public function getById(int $addressId, int $customerId): array {
+        if ($this->collectionOnly()) return $this->failure('Delivery addresses are unavailable while the business is collection only.');
         $address = Address::findById($addressId);
         if (!$address || $address->customer_id !== $customerId) {
             return $this->failure('Address not found.');
@@ -51,6 +58,7 @@ class AddressService {
     }
 
     public function create(int $customerId, array $input): array {
+        if ($this->collectionOnly()) return $this->failure('Delivery addresses are unavailable while the business is collection only.');
         $validated = $this->validateInput($input);
         if (!$validated['success']) return $validated;
         $data = $validated['data'];

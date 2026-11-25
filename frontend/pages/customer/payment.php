@@ -46,12 +46,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <?php endif; ?>
   <form method="POST">
     <label>Fulfilment Type:</label>
-    <select name="fulfilment_type" required>
-      <option value="collection">Collection</option>
-      <option value="delivery">Delivery</option>
-    </select>
-    <label>Address ID (delivery only):</label>
-    <input type="text" name="address_id">
+    <input type="hidden" name="fulfilment_type" value="collection">
+    <p>Collection orders only.</p>
     <label>Requested Window Start:</label>
     <input type="datetime-local" name="requested_window_start" required>
     <label>Requested Window End:</label>

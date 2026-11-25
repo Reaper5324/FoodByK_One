@@ -360,7 +360,7 @@ if (confirmTimeButton) {
 
         if (!adjustedTime.value) {
 
-            alert("Please select a new collection or delivery time.");
+            alert("Please select a new collection time.");
 
             return;
 

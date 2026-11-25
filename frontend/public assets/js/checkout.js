@@ -1,23 +1,6 @@
 ﻿document.addEventListener("DOMContentLoaded", async () => {
     const form = document.getElementById("checkoutForm");
     const fulfilment = document.getElementById("fulfilmentType");
-    const fulfilmentAvailabilityMessage = document.getElementById("fulfilmentAvailabilityMessage");
-    const addressField = document.getElementById("addressField");
-    const addressSelect = document.getElementById("addressId");
-
-    const showNewAddressButton = document.getElementById("showNewAddressButton");
-    const newAddressSection = document.getElementById("newAddressSection");
-    const newAddressMessage = document.getElementById("newAddressMessage");
-    const saveNewAddressButton = document.getElementById("saveNewAddressButton");
-    const closeNewAddressButton = document.getElementById("closeNewAddressButton");
-
-    const newDeliveryStreet = document.getElementById("newDeliveryStreet");
-    const newDeliveryCity = document.getElementById("newDeliveryCity");
-    const newDeliveryProvince = document.getElementById("newDeliveryProvince");
-    const newDeliveryPostalCode = document.getElementById("newDeliveryPostalCode");
-    const newDeliveryAddressDefault = document.getElementById("newDeliveryAddressDefault");
-
-    const deliveryMessage = document.getElementById("deliveryMessage");
     const dateInput = document.getElementById("slotDate");
     const dateMessage = document.getElementById("slotDateMessage");
     const slotSelect = document.getElementById("slotSelect");
@@ -39,7 +22,6 @@
 
     let previewReady = false;
     let minimumOrderBlocked = false;
-    let addressesLoaded = false;
     let previewRequestId = 0;
     let previewTimer = null;
     let slotRequestId = 0;
@@ -78,34 +60,16 @@
         tradingSchedule = Array.isArray(settings.trading_hours) ? settings.trading_hours : null;
 
         const orderingEnabled = settings.ordering_enabled !== false && Number(settings.ordering_enabled) !== 0;
-        const deliveryEnabled = settings.delivery_enabled !== false && Number(settings.delivery_enabled) !== 0;
         const collectionEnabled = settings.collection_enabled !== false && Number(settings.collection_enabled) !== 0;
-        const deliveryOption = fulfilment.querySelector('option[value="delivery"]');
-        const collectionOption = fulfilment.querySelector('option[value="collection"]');
-
-        deliveryOption.disabled = !orderingEnabled || !deliveryEnabled;
-        collectionOption.disabled = !orderingEnabled || !collectionEnabled;
-        deliveryOption.textContent = deliveryEnabled ? "Delivery" : "Delivery (currently unavailable)";
-        collectionOption.textContent = collectionEnabled ? "Collection" : "Collection (currently unavailable)";
         fulfilment.disabled = !orderingEnabled;
 
         const messages = [];
         if (!orderingEnabled) messages.push("Online ordering is temporarily paused.");
-        else if (!deliveryEnabled && !collectionEnabled) messages.push("Delivery and collection are currently unavailable.");
+        else if (!collectionEnabled) messages.push("Collection is currently unavailable.");
         else {
-            if (!deliveryEnabled) messages.push("Delivery is currently unavailable.");
-            if (!collectionEnabled) messages.push("Collection is currently unavailable.");
         }
-        if (fulfilmentAvailabilityMessage) {
-            fulfilmentAvailabilityMessage.textContent = messages.join(" ");
-            fulfilmentAvailabilityMessage.hidden = messages.length === 0;
-        }
-        if (fulfilment.value && (fulfilment.disabled || fulfilment.selectedOptions[0]?.disabled)) {
-            fulfilment.value = "";
-            addressField.hidden = true;
-            addressSelect.required = false;
-            clearPreview("Choose an available fulfilment option to review your total.");
-        }
+        if (messages.length) showMessage(messages.join(" "), true);
+        if (fulfilment.disabled || !collectionEnabled) clearPreview("Collection is currently unavailable.");
     };
 
     const isOpenDate = (dateValue) => {
@@ -135,10 +99,6 @@
         console.warn("Unable to restore the selected promotion code.", error);
     }
 
-    const showDeliveryMessage = (text) => {
-        deliveryMessage.textContent = text;
-        deliveryMessage.hidden = !text;
-    };
 
     const showMessage = (text, isError = false) => {
         message.hidden = false;
@@ -175,7 +135,6 @@
         previewButton.innerHTML = 'Review total <span class="ui-arrow ui-arrow-right" aria-hidden="true"></span>';
         submitButton.hidden = true;
         message.hidden = true;
-        showDeliveryMessage("");
         showSummaryMessage(prompt);
         renderCartPreview();
     };
@@ -267,179 +226,10 @@
         if (!pricedItemsActive) renderCartPreview();
     };
 
-    // Show the new address form
-    showNewAddressButton.addEventListener("click", () => {
-        newAddressSection.hidden = false;
-        showNewAddressButton.hidden = true;
-
-        newAddressMessage.hidden = true;
-        newAddressMessage.textContent = "";
-        newAddressMessage.classList.remove("is-error");
-
-        clearPreview();
-    });
-    // Close the new address form
-    closeNewAddressButton.addEventListener("click", () => {
-        newAddressSection.hidden = true;
-        showNewAddressButton.hidden = false;
-
-        newAddressMessage.hidden = true;
-        newAddressMessage.textContent = "";
-        newAddressMessage.classList.remove("is-error");
-
-        newDeliveryStreet.value = "";
-        newDeliveryCity.value = "";
-        newDeliveryProvince.value = "";
-        newDeliveryPostalCode.value = "";
-        newDeliveryAddressDefault.checked = false;
-
-        clearPreview();
-        schedulePreview();
-    });
-
-    // Save the new delivery address
-    saveNewAddressButton.addEventListener("click", async () => {
-        newAddressMessage.hidden = true;
-        newAddressMessage.textContent = "";
-        newAddressMessage.classList.remove("is-error");
-
-        const street = newDeliveryStreet.value.trim();
-        const city = newDeliveryCity.value.trim();
-        const province = newDeliveryProvince.value.trim();
-
-        if (!street || !city || !province) {
-            newAddressMessage.textContent =
-                "Please enter your street address, city, and province.";
-
-            newAddressMessage.classList.add("is-error");
-            newAddressMessage.hidden = false;
-            return;
-        }
-
-        const payload = {
-            street: street,
-            city: city,
-            province: province,
-            postal_code: newDeliveryPostalCode.value.trim(),
-            is_default: newDeliveryAddressDefault.checked
-        };
-
-        saveNewAddressButton.disabled = true;
-        saveNewAddressButton.textContent = "Saving...";
-
-        const result = await apiPost("/addresses", payload);
-
-        saveNewAddressButton.disabled = false;
-        saveNewAddressButton.textContent = "Save address";
-
-        if (!result.success || !result.data?.id) {
-            newAddressMessage.textContent =
-                result.error || "Unable to save this address.";
-
-            newAddressMessage.classList.add("is-error");
-            newAddressMessage.hidden = false;
-            return;
-        }
-
-        const savedAddress = result.data;
-
-        const option = document.createElement("option");
-        option.value = savedAddress.id;
-        option.textContent = savedAddress.raw_address ||
-            [savedAddress.street, savedAddress.city, savedAddress.postal_code]
-                .filter(Boolean)
-                .join(", ");
-
-        addressSelect.appendChild(option);
-        addressSelect.value = String(savedAddress.id);
-
-        newAddressSection.hidden = true;
-        showNewAddressButton.hidden = false;
-
-        newDeliveryStreet.value = "";
-        newDeliveryCity.value = "";
-        newDeliveryProvince.value = "";
-        newDeliveryPostalCode.value = "";
-        newDeliveryAddressDefault.checked = false;
-
-        clearPreview();
-        schedulePreview();
-
-        if (savedAddress.has_coordinates === false) {
-            showMessage(
-                "Address saved, but it couldn't be located for delivery. Please check the address details.",
-                true
-            );
-        } else {
-            showMessage("Delivery address saved successfully.");
-        }
-    });
-
     const getLocalDate = () => {
         const now = new Date();
 
         return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    };
-
-    const loadAddresses = async () => {
-        if (addressesLoaded) {
-            return addressSelect.options.length > 0;
-        }
-
-        addressSelect.setAttribute("aria-busy", "true");
-        addressSelect.replaceChildren(
-            new Option("Loading saved addresses…", "")
-        );
-
-        const result = await apiGet("/addresses");
-
-        if (!result?.success || !result.data) {
-            addressSelect.replaceChildren(
-                new Option("Unable to load addresses", "")
-            );
-
-            addressSelect.setAttribute("aria-busy", "false");
-
-            showMessage(
-                result.error || "Log in to continue to checkout.",
-                true
-            );
-
-            return false;
-        }
-
-        addressesLoaded = true;
-        addressSelect.replaceChildren();
-
-        result.data.forEach((address) => {
-            const option = document.createElement("option");
-
-            option.value = address.id;
-            option.textContent = address.raw_address ||
-                [address.street, address.city, address.postal_code]
-                    .filter(Boolean)
-                    .join(", ");
-
-            option.selected = Boolean(address.is_default);
-            addressSelect.appendChild(option);
-        });
-
-        addressSelect.setAttribute("aria-busy", "false");
-
-        if (addressSelect.options.length === 0) {
-            addressSelect.appendChild(
-                new Option("No saved addresses available", "")
-            );
-
-            showMessage(
-                "Add a delivery address to your account before choosing delivery.",
-                true
-            );
-
-            return false;
-        }
-
-        return true;
     };
 
     const loadSlots = async () => {
@@ -525,29 +315,16 @@
             if (!silent) showMessage(text, isError);
         };
 
-        if (!fulfilment.value) {
-            explain("Choose collection or delivery to calculate your order total.", false);
-            return;
-        }
+        fulfilment.value = "collection";
 
         if (!slotSelect.value) {
             // Price totals do not depend on the selected time. Preview anyway;
             // the submit action remains gated on a valid slot.
         }
 
-        if (fulfilment.value === "delivery" && !addressSelect.value) {
-            explain("Choose a delivery address to include the delivery fee in your total.");
-            return;
-        }
-
-        if (fulfilment.value === "delivery" && !newAddressSection.hidden) {
-            explain("Save your new delivery address to calculate the delivery fee.");
-            return;
-        }
-
         const payload = {
             fulfilment_type: fulfilment.value,
-            address_id: fulfilment.value === "delivery" ? Number(addressSelect.value) : null,
+            address_id: null,
             promotion_code: promotionInput.value.trim() || null,
             loyalty_points_to_redeem: Number(loyaltyPointsInput?.value || 0)
         };
@@ -571,26 +348,9 @@
             renderCartPreview();
             summary.setAttribute("aria-busy", "false");
 
-            const deliveryErrors = [
-                "Delivery is currently unavailable.",
-                "A geocoded delivery address is required.",
-                "Outside the delivery area - collection is available instead.",
-                "This address is outside our service area.",
-                "Delivery address not found."
-            ];
-
             const errorMessage = result?.error || "Unable to review this order.";
-
-            if (
-                fulfilment.value === "delivery" &&
-                deliveryErrors.includes(errorMessage)
-            ) {
-                showDeliveryMessage(errorMessage);
-            }
             showSummaryMessage(errorMessage);
-            if (!silent && !(fulfilment.value === "delivery" && deliveryErrors.includes(errorMessage))) {
-                showMessage(errorMessage, true);
-            }
+            if (!silent) showMessage(errorMessage, true);
 
             return;
         }
@@ -646,25 +406,13 @@
             });
         }
 
-       // Keep delivery waivers attached to the delivery line so the customer
-       // sees the fee they will actually pay.
        const discount = Number(data.discount || 0);
-       const isFreeDelivery = data.promotion?.discount_type === "free_delivery";
-       const deliveryFee = Number(data.delivery_fee || 0);
-       const deliveryDiscount = isFreeDelivery ? Math.min(deliveryFee, discount) : 0;
-       const itemDiscount = discount - deliveryDiscount;
+       const itemDiscount = discount;
        const priceRows = [["Subtotal", Number(data.subtotal || 0)]];
 
        if (itemDiscount > 0) {
            priceRows.push([data.discount_reason || "Promotion discount", -itemDiscount]);
        }
-
-       priceRows.push([
-           data.fulfillment_type === "delivery"
-               ? (deliveryDiscount > 0 || data.free_delivery_applied ? "Delivery fee (free delivery applied)" : "Delivery fee")
-               : "Delivery fee (not applicable)",
-           data.fulfillment_type === "delivery" ? deliveryFee - deliveryDiscount : 0
-       ]);
 
        priceRows.forEach(([label, amount]) => {
            const row = document.createElement("p");
@@ -720,9 +468,7 @@
             const appliedNames = Array.isArray(data.promotion.applied_product_names)
                 ? data.promotion.applied_product_names
                 : [];
-            if (discountApplied && data.promotion.discount_type === "free_delivery") {
-                promoNote.textContent = `Free delivery applied with code ${data.promotion.code}.`;
-            } else if (discountApplied && data.promotion.discount_type === "buy_one_get_one") {
+            if (discountApplied && data.promotion.discount_type === "buy_one_get_one") {
                 promoNote.textContent = appliedNames.length
                     ? `Buy-one-get-one applied to ${appliedNames.join(", ")}: each paid eligible item has one matching free item.`
                     : `Buy-one-get-one applied with code ${data.promotion.code}: each paid eligible item has one matching free item.`;
@@ -730,8 +476,6 @@
                 promoNote.textContent = `Promotion applied to: ${appliedNames.join(", ")}.`;
             } else if (discountApplied) {
                 promoNote.textContent = `Promotion ${data.promotion.code} applied to eligible items.`;
-            } else if (data.promotion.discount_type === "free_delivery" && data.fulfillment_type !== "delivery") {
-                promoNote.textContent = "Free-delivery offers apply to delivery orders only.";
             } else if (data.promotion.discount_type === "buy_one_get_one") {
                 promoNote.textContent = "Add eligible items to receive one matching free unit for each paid eligible unit. Other menu items remain charged.";
             } else if (data.promotion.target_product_names?.length) {
@@ -774,14 +518,9 @@
     };
 
     fulfilment.addEventListener("change", async () => {
-        addressField.hidden = fulfilment.value !== "delivery";
-        addressSelect.required = fulfilment.value === "delivery";
-
+        fulfilment.value = "collection";
         clearPreview();
 
-        if (fulfilment.value === "delivery" && !addressesLoaded) {
-            await loadAddresses();
-        }
         schedulePreview();
     });
 
@@ -792,9 +531,9 @@
             dateInput.value = nextOpenDate(closedDate);
             if (!dateInput.value) {
                 slotSelect.replaceChildren(new Option("No open days are currently scheduled", ""));
-                clearPreview("No collection or delivery days are currently available.");
+                clearPreview("No collection days are currently available.");
                 if (dateMessage) {
-                    dateMessage.textContent = "No collection or delivery days are currently available.";
+                    dateMessage.textContent = "No collection days are currently available.";
                     dateMessage.hidden = false;
                 }
                 showMessage("The selected day is closed. Please contact support for assistance.", true);
@@ -813,7 +552,7 @@
         schedulePreview();
     });
 
-    [addressSelect, slotSelect, promotionInput, loyaltyPointsInput]
+    [slotSelect, promotionInput, loyaltyPointsInput]
         .filter(Boolean)
         .forEach((input) => {
             input.addEventListener("change", () => { clearPreview(); schedulePreview(); });
@@ -870,7 +609,7 @@
 
         const result = await apiPost("/checkout/submit", {
             fulfilment_type: fulfilment.value,
-            address_id: fulfilment.value === "delivery" ? Number(addressSelect.value) : null,
+            address_id: null,
             requested_window_start: selectedSlot.start,
             requested_window_end: selectedSlot.end,
             promotion_code: promotionInput.value.trim() || null,
@@ -927,9 +666,6 @@
         paymentForm.submit();
     });
 
-    addressField.hidden = true;
-    addressSelect.required = false;
-
     dateInput.min = getLocalDate();
 
     await loadBusinessAvailability();
@@ -939,7 +675,7 @@
     if (!dateInput.value) {
         dateInput.disabled = true;
         if (dateMessage) {
-            dateMessage.textContent = "No collection or delivery days are currently available.";
+            dateMessage.textContent = "No collection days are currently available.";
             dateMessage.hidden = false;
         }
     } else if (dateInput.value !== getLocalDate() && dateMessage) {
@@ -948,10 +684,9 @@
     }
     await loadCartPreview();
     renderCartPreview();
-    const cartRefreshTimer = window.setInterval(loadCartPreview, 10000);
-    window.addEventListener("pagehide", () => window.clearInterval(cartRefreshTimer), { once: true });
     await loadSlots();
     await loadLoyaltyBalance();
-    showSummaryMessage("Choose collection or delivery, an available time, and any offer or rewards to see your live total.");
+    fulfilment.value = "collection";
+    showSummaryMessage("Choose an available collection time and any offer or rewards to see your live total.");
     schedulePreview();
 });

@@ -38,7 +38,10 @@ class SupportTicketService {
         }
         $stmt = $db->prepare('INSERT INTO support_tickets (user_id, subject, category, message, related_order_id, related_product_id) VALUES (?, ?, ?, ?, ?, ?)');
         $stmt->execute([$userId, $subject, $category, $message, $orderId, $productId]);
-        return $this->ticket((int) $db->lastInsertId(), $userId);
+        $ticketId = (int) $db->lastInsertId();
+        $ticket = $this->ticket($ticketId, $userId);
+        if ($ticket['success']) $this->notifyAdminsOfTicket($ticket['data']);
+        return $ticket;
     }
 
     public function adminTickets(?string $status = null): array {
@@ -114,6 +117,24 @@ class SupportTicketService {
         $stmt = Database::getConnection()->prepare('SELECT r.id, r.reply_message, r.created_at, u.name AS responder_name FROM support_replies r JOIN users u ON u.id = r.admin_id WHERE r.ticket_id = ? ORDER BY r.id ASC');
         $stmt->execute([$ticketId]);
         return $stmt->fetchAll();
+    }
+
+    private function notifyAdminsOfTicket(array $ticket): void {
+        $subject = 'New support ticket #' . (int) $ticket['id'] . ': ' . (string) $ticket['subject'];
+        $body = "A new Food by K support ticket was submitted.\n\n"
+            . 'Ticket: #' . (int) $ticket['id'] . "\n"
+            . 'Customer: ' . (string) ($ticket['full_name'] ?? 'Customer') . "\n"
+            . 'Email: ' . (string) ($ticket['email'] ?? '') . "\n"
+            . 'Category: ' . (string) $ticket['category'] . "\n"
+            . 'Subject: ' . (string) $ticket['subject'] . "\n\n"
+            . (string) $ticket['message'];
+        try {
+            foreach (NotificationService::adminRecipients('email') as $email) {
+                (new EmailService())->send($email, $subject, $body);
+            }
+        } catch (Throwable $error) {
+            error_log('Support ticket notification failed: ' . get_class($error));
+        }
     }
 
     private function success(mixed $data): array { return ['success' => true, 'data' => $data, 'error' => null]; }

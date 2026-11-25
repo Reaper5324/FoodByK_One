@@ -27,8 +27,6 @@ document.addEventListener("DOMContentLoaded", async () => {
                 return `R${value.toFixed(2)} off`;
             case "buy_one_get_one":
                 return "Buy one, get one free per paid item";
-            case "free_delivery":
-                return "Free delivery";
             default:
                 return "Special offer";
         }
@@ -90,9 +88,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         const appliesTo = targets.length ? `Applies to: ${targets.join(", ")}. ` : "Applies across eligible orders. ";
         const terms = promotion.discount_type === "buy_one_get_one"
             ? "Get one matching free item for every paid eligible item. One promotion code may be used per order."
-            : promotion.discount_type === "free_delivery"
-                ? "For delivery orders only."
-                : "Discount is calculated at checkout.";
+            : "Discount is calculated at checkout.";
         eligibility.textContent = appliesTo + terms;
 
         const code = document.createElement("p");
@@ -120,13 +116,20 @@ document.addEventListener("DOMContentLoaded", async () => {
         arrow.setAttribute("aria-hidden", "true");
         apply.appendChild(arrow);
         apply.addEventListener("click", () => {
+            apply.disabled = true;
+            apiPost("/promotions/validate-cart", { code: String(promotion.code || "").toUpperCase() }).then((validation) => {
+                if (!validation?.success) {
+                    apply.disabled = false;
+                    setMessage(validation?.error || "This offer does not apply to your current cart.", true);
+                    return;
+                }
             try {
                 sessionStorage.setItem("foodbykSelectedPromotion", String(promotion.code || "").toUpperCase());
             } catch (error) {
+                apply.disabled = false;
                 setMessage("Your browser could not save the offer. Please copy the code and enter it at checkout.", true);
                 return;
             }
-            apply.disabled = true;
             apiGet("/cart").then((cart) => {
                 apply.disabled = false;
                 if (!cart?.success) {
@@ -141,6 +144,10 @@ document.addEventListener("DOMContentLoaded", async () => {
             }).catch(() => {
                 apply.disabled = false;
                 setMessage("We could not check your cart. Please try again before applying this offer.", true);
+            });
+            }).catch(() => {
+                apply.disabled = false;
+                setMessage("We could not verify this offer. Please try again.", true);
             });
         });
 
@@ -167,7 +174,8 @@ document.addEventListener("DOMContentLoaded", async () => {
             setMessage("There are no active promotions right now. Check back soon or browse the menu.");
             return;
         }
-        result.data.forEach((promotion) => list.appendChild(createCard(promotion, productsById)));
+        result.data.filter((promotion) => promotion.discount_type !== "free_delivery")
+            .forEach((promotion) => list.appendChild(createCard(promotion, productsById)));
         setMessage("");
     } catch (error) {
         list.setAttribute("aria-busy", "false");

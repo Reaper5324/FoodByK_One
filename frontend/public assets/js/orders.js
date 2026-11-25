@@ -6,9 +6,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const returnedOrderId = pageQuery.get("order_id");
     let refreshTimer = null;
     let isRefreshing = false;
+    let refreshInFlight = null;
+    let refreshInterval = 30000;
+    let unchangedPolls = 0;
     let renderedOrderFingerprint = null;
     let observedActiveOrderId = null;
     let observedOrderStatus = null;
+    let lastTerminalOrderId = null;
 
     const money = (amount) => `R${Number(amount || 0).toFixed(2)}`;
     const element = (tag, className, value) => {
@@ -269,11 +273,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     async function loadOrders(forceRender = false) {
-        if (isRefreshing) return;
+        if (isRefreshing) return refreshInFlight;
         isRefreshing = true;
         if (!list.childElementCount) showOrderSkeleton();
+        refreshInFlight = (async () => {
+        const previousFingerprint = renderedOrderFingerprint;
         const result = await apiGet("/orders?limit=1");
-        isRefreshing = false;
         if (!result.success) {
             if (list.querySelector(".skeleton")) list.replaceChildren();
             list.setAttribute("aria-busy", "false");
@@ -284,21 +289,31 @@ document.addEventListener("DOMContentLoaded", () => {
                 feedback.appendChild(document.createTextNode(" "));
                 feedback.appendChild(login);
             }
-            return;
+            return false;
         }
         const newestOrder = result.data?.orders?.[0] || null;
         if (!newestOrder) {
             observedActiveOrderId = null;
+            lastTerminalOrderId = null;
             showNoCurrentOrder();
-            return;
+            return true;
         }
+        if (String(lastTerminalOrderId) === String(newestOrder.id)
+            && ["completed", "declined", "cancelled"].includes(newestOrder.status)) {
+            // Keep a lightweight list check so an order placed in another tab can
+            // still appear, but do not reload terminal order details every minute.
+            showNoCurrentOrder();
+            refreshInterval = 60000;
+            return true;
+        }
+        if (String(lastTerminalOrderId) !== String(newestOrder.id)) lastTerminalOrderId = null;
         setFeedback("Order updates refresh automatically while this page is open.", false);
         const detail = await apiGet(`/orders/${newestOrder.id}`);
         if (!detail.success) {
             if (list.querySelector(".skeleton")) list.replaceChildren();
             list.setAttribute("aria-busy", "false");
             setFeedback(detail.error || "Unable to load your newest order.");
-            return;
+            return false;
         }
 
         const { order, items, address } = detail.data;
@@ -321,11 +336,13 @@ document.addEventListener("DOMContentLoaded", () => {
             if (order.status === "completed" && completedOrderWasBeingTracked && !alreadyThanked) {
                 sessionStorage.setItem("foodByKCompletedOrder", String(order.id));
                 window.location.replace(`menu.html?order_complete=1&order_id=${encodeURIComponent(order.id)}`);
-                return;
+                return false;
             }
+            lastTerminalOrderId = order.id;
             observedActiveOrderId = null;
             showNoCurrentOrder();
-            return;
+            refreshInterval = 60000;
+            return true;
         }
         observedActiveOrderId = order?.id ?? newestOrder.id;
         observedOrderStatus = order?.status ?? newestOrder.status;
@@ -347,13 +364,23 @@ document.addEventListener("DOMContentLoaded", () => {
             items: (items || []).map(({ product_name, quantity, unit_price, customizations }) => ({ product_name, quantity, unit_price, customizations })),
             address: address?.raw_address || null
         });
-        if (!forceRender && fingerprint === renderedOrderFingerprint) return;
+        if (!forceRender && fingerprint === renderedOrderFingerprint) {
+            unchangedPolls += 1;
+            refreshInterval = unchangedPolls >= 3 ? 60000 : 30000;
+            return true;
+        }
 
         const scrollPosition = window.scrollY;
         renderedOrderFingerprint = fingerprint;
+        unchangedPolls = 0;
+        refreshInterval = 30000;
         list.replaceChildren(renderOrder(detail.data));
         list.setAttribute("aria-busy", "false");
         window.requestAnimationFrame(() => window.scrollTo(0, scrollPosition));
+        return previousFingerprint !== fingerprint;
+        })();
+        try { return await refreshInFlight; }
+        finally { isRefreshing = false; refreshInFlight = null; }
     }
 
     loadOrders().then(async () => {
@@ -373,7 +400,21 @@ document.addEventListener("DOMContentLoaded", () => {
                 await new Promise((resolve) => window.setTimeout(resolve, 2000));
             }
         }
-        refreshTimer = window.setInterval(loadOrders, 10000);
+        const scheduleRefresh = (delay = refreshInterval) => {
+            window.clearTimeout(refreshTimer);
+            if (document.visibilityState !== "visible") return;
+            refreshTimer = window.setTimeout(async () => {
+                await loadOrders();
+                scheduleRefresh();
+            }, delay);
+        };
+        document.addEventListener("visibilitychange", () => {
+            window.clearTimeout(refreshTimer);
+            if (document.visibilityState === "visible") {
+                loadOrders().finally(() => scheduleRefresh());
+            }
+        });
+        scheduleRefresh();
     });
-    window.addEventListener("beforeunload", () => window.clearInterval(refreshTimer), { once: true });
+    window.addEventListener("pagehide", () => window.clearTimeout(refreshTimer), { once: true });
 });

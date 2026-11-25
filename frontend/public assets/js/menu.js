@@ -54,9 +54,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             return promotionTargetsProduct(promotion, product.id)
                 || names.some((name) => String(name).trim().toLocaleLowerCase() === String(product.name || "").trim().toLocaleLowerCase());
         })
-        .filter((promotion) => ["percentage", "fixed_amount", "buy_one_get_one", "free_delivery"].includes(promotion.discount_type))
+        .filter((promotion) => ["percentage", "fixed_amount", "buy_one_get_one"].includes(promotion.discount_type))
         .sort((left, right) => {
-            const order = { percentage: 0, buy_one_get_one: 1, fixed_amount: 2, free_delivery: 3 };
+            const order = { percentage: 0, buy_one_get_one: 1, fixed_amount: 2 };
             const typeOrder = order[left.discount_type] - order[right.discount_type];
             return typeOrder || Number(right.discount_value || 0) - Number(left.discount_value || 0);
         });
@@ -66,7 +66,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (promotion.discount_type === "percentage") return `${value}% off`;
         if (promotion.discount_type === "fixed_amount") return `R${value.toFixed(2)} off eligible items`;
         if (promotion.discount_type === "buy_one_get_one") return "Buy one, get one free per paid item";
-        if (promotion.discount_type === "free_delivery") return "Free delivery";
         return "Special offer";
     };
 

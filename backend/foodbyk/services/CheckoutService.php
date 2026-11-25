@@ -12,8 +12,8 @@ class CheckoutService {
         float $loyaltyPointsToRedeem = 0.0
     ): array {
         // Check that the customer chose collection or delivery.
-        if (!in_array($fulfilmentType, [Order::TYPE_COLLECTION, Order::TYPE_DELIVERY], true)) {
-            return $this->failure('Invalid fulfillment type.');
+        if ($fulfilmentType !== Order::TYPE_COLLECTION) {
+            return $this->failure('Collection is the only available fulfilment option.');
         }
 
         // Load the cart and check that its items are still available.
@@ -46,12 +46,7 @@ class CheckoutService {
         }
         $subtotal = round($subtotal, 2);
 
-        $deliveryService = new DeliveryService();
-        $address = $fulfilmentType === Order::TYPE_DELIVERY && $addressId ? Address::findById($addressId) : null;
-        if ($fulfilmentType === Order::TYPE_DELIVERY && (!$address || $address->customer_id !== $customerId)) {
-            return $this->failure('Delivery address not found.');
-        }
-        $eligibility = $deliveryService->checkEligibility($fulfilmentType, $address);
+        $eligibility = (new DeliveryService())->checkEligibility($fulfilmentType, null);
         if (!$eligibility['success']) {
             return $this->failure($eligibility['error']);
         }
@@ -59,15 +54,6 @@ class CheckoutService {
         $deliveryFee = 0.0;
         $freeDeliveryApplied = false;
         $distanceKm = 0.0;
-        if ($fulfilmentType === Order::TYPE_DELIVERY) {
-            $deliveryFee = $eligibility['data']['fee'];
-            $distanceKm = $eligibility['data']['distance_km'];
-            $settings = BusinessSettings::current();
-            if ($settings->free_delivery_threshold > 0 && $subtotal >= $settings->free_delivery_threshold) {
-                $deliveryFee = 0.0;
-                $freeDeliveryApplied = true;
-            }
-        }
 
         $discount = 0.0;
         $promotionId = null;
@@ -77,7 +63,7 @@ class CheckoutService {
             $promotionService = new PromotionService();
             $promoResult = $promotionService->validateAndCalculate(
                 $promotionCode,
-                $subtotal,
+            $subtotal,
                 $lineItems,
                 $deliveryFee
             );
@@ -94,6 +80,7 @@ class CheckoutService {
                 'target_product_names' => $promoResult['data']['target_product_names'],
                 'eligible_product_names' => $promoResult['data']['eligible_product_names'],
                 'applied_product_names' => $promoResult['data']['applied_product_names'],
+                'free_quantities_by_cart_item' => $promoResult['data']['free_quantities_by_cart_item'] ?? [],
             ];
             $freeQuantitiesByCartItem = $promoResult['data']['free_quantities_by_cart_item'] ?? [];
         }
@@ -105,6 +92,9 @@ class CheckoutService {
         }
         $fulfillmentSubtotal = round($fulfillmentSubtotal, 2);
 
+        if ($promotionDetails && $promotionDetails['discount_type'] === Promotion::TYPE_BUY_ONE_GET_ONE) {
+            $discount = max(0.0, round($fulfillmentSubtotal - $subtotal, 2));
+        }
         $redemption = (new LoyaltyService())->previewRedemption(
             $customerId,
             $loyaltyPointsToRedeem,
@@ -117,7 +107,7 @@ class CheckoutService {
         $quoteFingerprint = CheckoutQuote::fingerprint(
             $customerId,
             $fulfilmentType,
-            $fulfilmentType === Order::TYPE_DELIVERY ? $addressId : null,
+            null,
             $lineItems,
             $freeQuantitiesByCartItem,
             $fulfillmentSubtotal,
@@ -141,11 +131,11 @@ class CheckoutService {
                 'line_total' => round($item['line_total'] + ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0) * $item['unit_price'], 2),
                 'customizations' => $item['customizations'],
             ], $lineItems),
-            'subtotal' => $fulfillmentSubtotal,
+            'subtotal' => $subtotal,
             'discount' => $discount,
             'discount_reason' => $promotionDetails
                 ? match ($promotionDetails['discount_type']) {
-                    Promotion::TYPE_FREE_DELIVERY => 'Free delivery (' . $promotionDetails['code'] . ')',
+                    Promotion::TYPE_FREE_DELIVERY => 'Unavailable promotion (' . $promotionDetails['code'] . ')',
                     Promotion::TYPE_BUY_ONE_GET_ONE => 'Buy one, get one free (' . $promotionDetails['code'] . ')',
                     default => 'Promo ' . $promotionDetails['code'] . (
                         $promotionDetails['applied_product_names']
@@ -155,11 +145,11 @@ class CheckoutService {
                 }
                 : null,
             'promotion' => $promotionDetails,
-            'free_delivery_applied' => $freeDeliveryApplied,
+            'free_delivery_applied' => false,
             'loyalty_points_redeemed' => $redemption['data']['points_to_redeem'],
             'loyalty_discount' => $loyaltyDiscount,
             'loyalty_points_balance' => $redemption['data']['available_points'],
-            'delivery_fee' => $deliveryFee,
+            'delivery_fee' => 0.0,
             'distance_km' => $distanceKm,
             'fulfillment_type' => $fulfilmentType,
             'total' => $total,

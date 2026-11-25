@@ -3,7 +3,11 @@
 class PromotionService {
 
     public function listActive(): array {
-        $promotions = array_values(array_filter(Promotion::findAll(), fn(Promotion $promotion) => $promotion->isActiveAt()));
+        $promotions = array_values(array_filter(Promotion::findAll(), fn(Promotion $promotion) =>
+            $promotion->isActiveAt()
+            && $promotion->discount_type !== Promotion::TYPE_FREE_DELIVERY
+            && ($promotion->discount_type !== Promotion::TYPE_BUY_ONE_GET_ONE || count($promotion->getTargetProductIds()) === 1)
+        ));
         Promotion::attachTargets($promotions);
         $promotions = array_values(array_filter($promotions, static fn(Promotion $promotion) =>
             $promotion->discount_type !== Promotion::TYPE_BUY_ONE_GET_ONE
@@ -31,6 +35,9 @@ class PromotionService {
         if ($promotion === null) {
             return $this->failure('Invalid promotion code.');
         }
+        if ($promotion->discount_type === Promotion::TYPE_FREE_DELIVERY) {
+            return $this->failure('Free delivery promotions are no longer available.');
+        }
         if (!$promotion->isActiveAt()) {
             return $this->failure('This promotion is not currently active.');
         }
@@ -47,7 +54,7 @@ class PromotionService {
         $eligibleNames = $promotion->eligibleProductNames($lineItems);
         $targetIds = array_map('intval', $promotion->target_product_ids);
         $hasEligibleItem = $targetIds === [] || count(array_filter($lineItems, static fn(array $item) =>
-            in_array((int) ($item['product_id'] ?? 0), $targetIds, true)
+            in_array((int) ($item['product_id'] ?? 0), $targetIds, true) && (int) ($item['quantity'] ?? 0) > 0
         )) > 0;
         if (!$hasEligibleItem) {
             return $this->failure('This promotion does not apply to any menu items in your cart.');
@@ -57,7 +64,16 @@ class PromotionService {
             return $this->failure('Add the eligible menu item to your cart to use this buy-one-get-one offer.');
         }
 
-        $discount = $promotion->calculateDiscount($subtotal, $lineItems, $deliveryFee);
+        $discountBasis = array_map(static function (array $item): array {
+            $item['paid_quantity'] = (int) ($item['quantity'] ?? 0);
+            return $item;
+        }, $lineItems);
+        $freeQuantitiesByCartItem = $promotion->freeQuantitiesByCartItem($lineItems);
+        $discountSubtotal = $subtotal;
+        $discount = $promotion->calculateDiscount(max(0.0, $discountSubtotal), $discountBasis, $deliveryFee);
+        if ($promotion->discount_type !== Promotion::TYPE_BUY_ONE_GET_ONE && $discount <= 0.0) {
+            return $this->failure('This promotion cannot discount the items in your cart.');
+        }
 
         return $this->success([
             'promotion_id' => $promotion->id,
@@ -69,7 +85,39 @@ class PromotionService {
             'target_product_names' => $promotion->target_product_names,
             'eligible_product_names' => $eligibleNames,
             'applied_product_names' => $promotion->appliedProductNames($lineItems),
-            'free_quantities_by_cart_item' => $promotion->freeQuantitiesByCartItem($lineItems),
+            'free_quantities_by_cart_item' => $freeQuantitiesByCartItem,
+        ]);
+    }
+
+    public function validateForCart(int $customerId, string $code): array {
+        $items = CartItem::findBy('customer_id', $customerId);
+        if ($items === []) return $this->failure('Add menu items to your cart before applying this offer.');
+        $products = Product::findByIds(array_map(static fn(CartItem $item): int => $item->product_id, $items));
+        $lineItems = [];
+        $subtotal = 0.0;
+        foreach ($items as $item) {
+            $product = $products[$item->product_id] ?? null;
+            if (!$product || $product->status !== Product::STATUS_ACTIVE || !$product->is_available) {
+                return $this->failure('Your cart has an unavailable item. Refresh your cart before applying an offer.');
+            }
+            $unitPrice = $product->price + $item->getCustomizationTotal();
+            $subtotal += $unitPrice * $item->quantity;
+            $lineItems[] = [
+                'cart_item_id' => $item->id,
+                'product_id' => $item->product_id,
+                'product_name' => $product->name,
+                'quantity' => $item->quantity,
+                'unit_price' => $unitPrice,
+            ];
+        }
+        $result = $this->validateAndCalculate($code, round($subtotal, 2), $lineItems, 0.0);
+        if (!$result['success']) return $result;
+        return $this->success([
+            'code' => $result['data']['promotion_code'],
+            'discount' => $result['data']['discount'],
+            'discount_type' => $result['data']['discount_type'],
+            'applied_product_names' => $result['data']['applied_product_names'],
+            'free_quantities_by_cart_item' => $result['data']['free_quantities_by_cart_item'],
         ]);
     }
 
@@ -89,10 +137,14 @@ class PromotionService {
             && count($promotion->target_product_ids) !== 1) {
             return $this->failure('This buy-one-get-one offer must target exactly one menu item before the order can be adjusted.');
         }
+        if ($promotion->discount_type === Promotion::TYPE_FREE_DELIVERY) {
+            return $this->success(['discount' => 0.0, 'note' => 'Delivery promotions are disabled while orders are collection only.']);
+        }
 
         $lineItems = array_map(fn(OrderItem $item) => [
             'product_id' => $item->product_id,
             'quantity'   => $item->quantity,
+            'paid_quantity' => max(0, $item->quantity - $item->free_quantity),
             'free_quantity' => $item->free_quantity,
             'unit_price' => $item->unit_price,
         ], $order->getItems());
@@ -102,13 +154,19 @@ class PromotionService {
         if ($promotion->discount_type === Promotion::TYPE_BUY_ONE_GET_ONE) {
             $targetId = (int) $promotion->target_product_ids[0];
             $lineItems = array_map(static function (array $item) use ($targetId): array {
-                $item['quantity'] = $item['product_id'] === $targetId ? $item['free_quantity'] : 0;
+                if ($item['product_id'] === $targetId) {
+                    $item['quantity'] = $item['free_quantity'];
+                    $item['paid_quantity'] = 0;
+                }
                 unset($item['free_quantity']);
                 return $item;
             }, $lineItems);
         }
-
-        $discount = $promotion->calculateDiscount($order->subtotal, $lineItems, $order->delivery_fee);
+        $paidSubtotal = $order->subtotal;
+        if ($promotion->discount_type === Promotion::TYPE_BUY_ONE_GET_ONE) {
+            $paidSubtotal += array_sum(array_map(static fn(array $item): float => (int) $item['free_quantity'] * (float) $item['unit_price'], $lineItems));
+        }
+        $discount = $promotion->calculateDiscount($paidSubtotal, $lineItems, $order->delivery_fee);
 
         return $this->success([
             'discount' => $discount,

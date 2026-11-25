@@ -127,7 +127,7 @@ class OrderService {
         });
 
         if (!$result['success']) return $result;
-        (new NotificationService())->notifyOrderEvent($result['data'], 'confirmed', 'customer');
+        (new NotificationService())->notifyOrderEvent($result['data'], 'confirmed', 'staff');
         (new PushService())->notifyCustomerOfOrderStatus($result['data'], 'confirmed');
         return (new PaymentService())->chargeToken($result['data']);
     }
@@ -164,6 +164,7 @@ class OrderService {
         if ($result['success']) {
             (new PaymentService())->releaseToken($result['data']);
             (new NotificationService())->notifyOrderEvent($result['data'], 'declined', 'customer');
+            (new NotificationService())->notifyOrderEvent($result['data'], 'declined', 'staff');
         }
 
         return $result;
@@ -239,7 +240,8 @@ class OrderService {
                 }
                 if (!$result['success']) return $result;
                 (new PaymentService())->releaseToken($result['data']);
-                (new NotificationService())->notifyOrderEvent($result['data'], 'cancelled', 'customer');
+        (new NotificationService())->notifyOrderEvent($result['data'], 'cancelled', 'customer');
+        (new NotificationService())->notifyOrderEvent($result['data'], 'cancelled', 'staff');
                 (new PushService())->notifyCustomerOfOrderStatus($result['data'], 'cancelled');
                 return $this->success(['order' => $result['data'], 'refund_status' => $refundStatus]);
             }
@@ -432,8 +434,8 @@ class OrderService {
                 throw new \Exception('This customer account is no longer active.');
             }
 
-            if (!in_array($fulfilmentType, [Order::TYPE_COLLECTION, Order::TYPE_DELIVERY], true)) {
-                throw new \Exception('Invalid fulfilment type.');
+            if ($fulfilmentType !== Order::TYPE_COLLECTION) {
+                throw new \Exception('Collection is the only available fulfilment option.');
             }
 
             $cartItems = CartItem::findBy('customer_id', $customerId);
@@ -466,6 +468,7 @@ class OrderService {
             if (!$customer) {
                 throw new \Exception('Customer not found.');
             }
+            if ($fulfilmentType !== Order::TYPE_COLLECTION) throw new \Exception('Collection is the only available fulfilment option.');
             $order = new Order(
                 customer_id: $customerId,
                 fulfilment_type: $fulfilmentType,
@@ -494,24 +497,14 @@ class OrderService {
             }
             $order->subtotal = round($subtotal, 2);
             $deliveryService = new DeliveryService();
-            $address = $fulfilmentType === Order::TYPE_DELIVERY && $addressId ? Address::findById($addressId) : null;
-            if ($fulfilmentType === Order::TYPE_DELIVERY && (!$address || $address->customer_id !== $customerId)) {
-                throw new \Exception('Delivery address not found.');
-            }
-            $eligibility = $deliveryService->checkEligibility($fulfilmentType, $address);
+            $eligibility = $deliveryService->checkEligibility($fulfilmentType, null);
             if (!$eligibility['success']) {
                 throw new \Exception($eligibility['error']);
             }
 
-            if ($fulfilmentType === Order::TYPE_DELIVERY) {
-                $order->distance_km = $eligibility['data']['distance_km'];
-                $order->delivery_fee = $eligibility['data']['fee'];
-                if ($cartSettings->free_delivery_threshold > 0 && $subtotal >= $cartSettings->free_delivery_threshold) {
-                    $order->delivery_fee = 0.0;
-                }
-            }
+            $order->delivery_fee = 0.0;
 
-            // Price delivery first so a free-delivery promotion uses the real fee.
+            // Calculate promotion against paid quantities; BOGO fulfillment quantities are stored separately.
             $freeQuantitiesByCartItem = [];
             if ($promotionCode) {
                 $promoResult = (new PromotionService())->validateAndCalculate(
@@ -532,13 +525,6 @@ class OrderService {
                 $order->locked_discount = $promoResult['data']['discount'];
                 $order->promotion_id = $promoResult['data']['promotion_id'];
                 $freeQuantitiesByCartItem = $promoResult['data']['free_quantities_by_cart_item'] ?? [];
-                foreach ($cartItems as $cartItem) {
-                    $freeQuantity = (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0);
-                    if ($freeQuantity > 0) {
-                        $unitPrice = $productsById[$cartItem->product_id]->price + $cartItem->getCustomizationTotal();
-                        $order->subtotal += $freeQuantity * $unitPrice;
-                    }
-                }
             }
 
             $loyaltyService = new LoyaltyService();
@@ -561,7 +547,7 @@ class OrderService {
             $currentQuoteFingerprint = CheckoutQuote::fingerprint(
                 $customerId,
                 $fulfilmentType,
-                $fulfilmentType === Order::TYPE_DELIVERY ? $addressId : null,
+                null,
                 $quoteItems,
                 $freeQuantitiesByCartItem,
                 $order->subtotal,

@@ -72,7 +72,7 @@ class Promotion extends Model {
         }
 
         $when ??= new DateTimeImmutable('now');
-        $date = $when->format('Y-m-d');
+        $date = $when->setTimezone(new DateTimeZone('Africa/Johannesburg'))->format('Y-m-d');
 
         return ($this->start_date === null || $date >= $this->start_date)
             && ($this->end_date === null || $date <= $this->end_date);
@@ -98,9 +98,16 @@ class Promotion extends Model {
         }
 
         $eligibleItems = $this->eligibleLineItems($lineItems);
+        $discountBasisItems = $this->discount_type === self::TYPE_BUY_ONE_GET_ONE
+            ? $eligibleItems
+            : array_map(static function (array|object $item): array {
+                $values = is_array($item) ? $item : get_object_vars($item);
+                $values['quantity'] = max(0, (int) ($values['paid_quantity'] ?? $values['quantity'] ?? 0));
+                return $values;
+            }, $eligibleItems);
         $eligibleSubtotal = array_sum(array_map(
             fn(array|object $item) => (float) $this->lineItemValue($item, 'quantity') * (float) $this->lineItemValue($item, 'unit_price'),
-            $eligibleItems
+            $discountBasisItems
         ));
         $discountableSubtotal = $this->target_product_ids === [] ? $subtotal : $eligibleSubtotal;
         $discount = match ($this->discount_type) {
@@ -165,7 +172,7 @@ class Promotion extends Model {
             $unitPrice = (float) $this->lineItemValue($item, 'unit_price');
             if ($id !== $targetId || $quantity < 1 || $unitPrice < 0.0) continue;
             $lineId = $this->lineItemValue($item, 'cart_item_id') ?? $index;
-            $freeQuantities[$lineId] = ($freeQuantities[$lineId] ?? 0) + $quantity;
+            $freeQuantities[$lineId] = $quantity;
         }
         return $freeQuantities;
     }

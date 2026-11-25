@@ -10,8 +10,8 @@ class BusinessSettingsController extends Controller {
                 'business_address' => $settings->business_address,
                 'trading_hours' => BusinessSettings::tradingSchedule(),
                 'ordering_enabled' => $settings->ordering_enabled,
-                'delivery_enabled' => $settings->delivery_enabled,
-                'collection_enabled' => $settings->collection_enabled,
+                'delivery_enabled' => false,
+                'collection_enabled' => true,
             ],
             'error' => null,
         ]);

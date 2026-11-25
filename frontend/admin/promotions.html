@@ -425,60 +425,6 @@
 
                             </tr>
 
-                            <tr
-                                data-start-date="2026-05-01"
-                                data-end-date="2026-05-31"
-                            >
-
-                                <td>
-                                    <div class="promotion-name">
-                                        Free Delivery
-                                    </div>
-                                </td>
-
-                                <td>100%</td>
-
-                                <td>1 May 2026</td>
-
-                                <td>31 May 2026</td>
-
-                                <td>
-                                    <span class="promotion-status active">
-                                        Active
-                                    </span>
-                                </td>
-
-                                <td>
-
-                                    <div class="promotion-actions">
-
-                                        <button
-                                            class="promotion-edit-btn"
-                                            title="Edit"
-                                        >
-                                            <i class="fa-solid fa-pen"></i>
-                                        </button>
-
-                                        <button
-                                            class="promotion-toggle-btn"
-                                            title="Deactivate"
-                                        >
-                                            <i class="fa-solid fa-power-off"></i>
-                                        </button>
-
-                                        <button
-                                            class="promotion-delete-btn"
-                                            title="Delete"
-                                        >
-                                            <i class="fa-solid fa-trash"></i>
-                                        </button>
-
-                                    </div>
-
-                                </td>
-
-                            </tr>
-
                         </tbody>
 
                     </table>
@@ -528,7 +474,6 @@
                                 <option value="percentage">Percentage off</option>
                                 <option value="fixed_amount">Fixed rand amount off</option>
                                 <option value="buy_one_get_one">Buy one, get one free</option>
-                                <option value="free_delivery">Free delivery</option>
                             </select>
                             <small id="promotionTypeHelp">Discount is taken from eligible menu items.</small>
                         </div>
@@ -542,7 +487,7 @@
                     <div class="form-group">
                         <label for="promotionProducts">APPLIES TO MENU ITEMS</label>
                         <select id="promotionProducts" multiple size="6" aria-describedby="promotionProductsHelp"></select>
-                        <small id="promotionProductsHelp">A menu item can only be in one active promotion at a time; overlapping active date ranges are rejected. Choose exactly one menu item for a buy-one-get-one offer. Each paid unit of that item earns one matching free unit. Other offer types can target multiple items or the whole order; for free delivery, selected items qualify the basket for the delivery discount.</small>
+                        <small id="promotionProductsHelp">A menu item can only be in one active promotion at a time; overlapping active date ranges are rejected. Choose exactly one menu item for a buy-one-get-one offer. Each paid unit of that item earns one matching free unit. Other offer types can target multiple items or the whole order.</small>
                     </div>
 
                     <div class="promotion-form-row">

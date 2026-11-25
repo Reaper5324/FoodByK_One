@@ -3,9 +3,8 @@
 
 class EmailNotifier implements OrderNotifier {
     public function notify(Order $order, string $event, string $audience): void {
-        $recipients = $audience === 'staff'
-            ? NotificationService::staffRecipients('email')
-            : array_filter([$order->getCustomer()?->email]);
+        if (!NotificationService::allows('email', $audience, $event)) return;
+        $recipients = array_filter([$order->getCustomer()?->email]);
 
         $subject = NotificationService::subjectFor($order, $event, $audience);
         $body = NotificationService::emailMessageFor($order, $event, $audience);
@@ -21,6 +20,7 @@ class EmailNotifier implements OrderNotifier {
 }
 class WhatsAppNotifier implements OrderNotifier {
     public function notify(Order $order, string $event, string $audience): void {
+        if (!NotificationService::allows('whatsapp', $audience, $event)) return;
         if (!defined('TWILIO_SID') || TWILIO_SID === '') {
             error_log("WHATSAPP (not configured): order #{$order->id} [{$audience}] -> {$event}");
             return;
@@ -62,22 +62,14 @@ class WhatsAppNotifier implements OrderNotifier {
             ? NotificationService::staffRecipients('phone')
             : array_filter([$order->getCustomer()?->phone]);
 
-        $templateKey = $audience === 'staff'
-            ? ($event === 'submitted' ? 'staff_new_order' : '')
-            : "customer_{$event}";
+        $templateKey = $audience === 'staff' ? 'staff_new_order' : "customer_{$event}";
         $templateSids = [
             'staff_new_order'         => TWILIO_TEMPLATE_STAFF_NEW_ORDER,
-            'customer_confirmed'      => TWILIO_TEMPLATE_CUSTOMER_CONFIRMED,
             'customer_declined'       => TWILIO_TEMPLATE_CUSTOMER_DECLINED,
-            'customer_paid'           => TWILIO_TEMPLATE_CUSTOMER_PAID,
-            'customer_payment_failed' => TWILIO_TEMPLATE_CUSTOMER_PAYMENT_FAILED,
         ];
         $richTemplateSids = [
             'staff_new_order'         => TWILIO_TEMPLATE_STAFF_NEW_ORDER_RICH,
-            'customer_confirmed'      => TWILIO_TEMPLATE_CUSTOMER_CONFIRMED_RICH,
             'customer_declined'       => TWILIO_TEMPLATE_CUSTOMER_DECLINED_RICH,
-            'customer_paid'           => TWILIO_TEMPLATE_CUSTOMER_PAID_RICH,
-            'customer_payment_failed' => TWILIO_TEMPLATE_CUSTOMER_PAYMENT_FAILED_RICH,
         ];
         $richContentSid = $richTemplateSids[$templateKey] ?? '';
         $contentSid = $richContentSid !== '' ? $richContentSid : ($templateSids[$templateKey] ?? '');
@@ -93,9 +85,9 @@ class WhatsAppNotifier implements OrderNotifier {
             ];
         } else {
             $variables = ['1' => (string) $order->id];
-            if ($event === 'submitted' && $audience === 'staff') {
+            if ($audience === 'staff') {
                 $variables['2'] = NotificationService::legacyTemplateSummary($order, $event, $audience);
-            } elseif ($event === 'confirmed' || $event === 'declined') {
+            } elseif ($event === 'declined') {
                 $variables['2'] = NotificationService::legacyTemplateSummary($order, $event, $audience);
             }
         }
@@ -161,20 +153,7 @@ class WhatsAppNotifier implements OrderNotifier {
 
 class SmsNotifier implements OrderNotifier {
     public function notify(Order $order, string $event, string $audience): void {
-        if (!defined('TWILIO_SID') || TWILIO_SID === '') {
-            error_log("SMS (not configured): order #{$order->id} [{$audience}] -> {$event}");
-            return;
-        }
-
-        $phones = $audience === 'staff'
-            ? NotificationService::staffRecipients('phone')
-            : array_filter([$order->getCustomer()?->phone]);
-
-        $message = NotificationService::messageFor($order, $event, $audience);
-
-        foreach ($phones as $phone) {
-            $this->sendTwilio($phone, TWILIO_FROM_NUMBER, $message);
-        }
+        // SMS is not an enabled notification channel.
     }
 
     private function sendTwilio(string $to, string $from, string $body): void {
@@ -199,6 +178,14 @@ interface OrderNotifier {
 
 class NotificationService {
 
+    public static function allows(string $channel, string $audience, string $event): bool {
+        return match ($audience) {
+            'staff' => $channel === 'whatsapp' && in_array($event, ['submitted', 'paid', 'payment_failed', 'confirmed', 'declined', 'cancelled', 'cancellation_requested'], true),
+            'customer' => $channel === 'email' && in_array($event, ['paid', 'declined'], true),
+            default => false,
+        };
+    }
+
     /** @var OrderNotifier[] */
     private array $notifiers;
 
@@ -212,6 +199,7 @@ class NotificationService {
     }
 
     public function notifyOrderEvent(Order $order, string $event, string $audience = 'customer'): void {
+        if (!in_array($audience, ['staff', 'customer'], true)) return;
         foreach ($this->notifiers as $notifier) {
             try {
                 $notifier->notify($order, $event, $audience);
@@ -222,15 +210,26 @@ class NotificationService {
         }
     }
 
-    // Notify every active staff member and admin who can review orders.
+    // Staff operational WhatsApp recipients only.
     public static function staffRecipients(string $column): array {
+        if (!in_array($column, ['phone'], true)) return [];
         $db = Database::getConnection();
         $stmt = $db->prepare(
             "SELECT {$column} FROM users u INNER JOIN roles r ON r.id = u.role_id
-             WHERE r.role_name IN (?, ?) AND u.is_active = 1 AND u.{$column} IS NOT NULL AND u.{$column} != ''"
+             WHERE r.role_name = ? AND u.is_active = 1 AND u.{$column} IS NOT NULL AND u.{$column} != ''"
         );
-        $stmt->execute([Role::STAFF, Role::ADMIN]);
+        $stmt->execute([Role::STAFF]);
         return array_column($stmt->fetchAll(), $column);
+    }
+
+    public static function adminRecipients(string $column): array {
+        if ($column !== 'email') return [];
+        $stmt = Database::getConnection()->prepare(
+            "SELECT u.email FROM users u INNER JOIN roles r ON r.id = u.role_id
+             WHERE r.role_name = ? AND u.is_active = 1 AND u.email IS NOT NULL AND u.email != ''"
+        );
+        $stmt->execute([Role::ADMIN]);
+        return array_column($stmt->fetchAll(), 'email');
     }
 
     public static function messageFor(Order $order, string $event, string $audience): string {
@@ -293,7 +292,7 @@ class NotificationService {
             'cancelled' => $order->getPayment()?->status === Payment::STATUS_SUCCESS
                 ? "Food by K order #{$order->id} has been cancelled. Its PayFast refund request is being processed and may take time to settle."
                 : "Food by K order #{$order->id} has been cancelled. No payment was taken.",
-            'declined' => "Food by K order #{$order->id} could not be accepted. Reason: " . ($order->decline_reason ?: 'Please contact us for details.'),
+            'declined' => "Food by K order #{$order->id} was declined. Reason: " . ($order->decline_reason ?: 'Please contact us for details.'),
             'confirmed' => "Food by K order #{$order->id} is confirmed for " . ($order->confirmed_window_start ?: 'the selected time') . '.',
             'paid' => "Payment received for Food by K order #{$order->id}. Thank you!",
             'payment_failed' => "Payment for Food by K order #{$order->id} needs attention. Please contact us to arrange payment.",
@@ -313,6 +312,9 @@ class NotificationService {
         $lines[] = 'Fulfilment: ' . ucfirst($order->fulfilment_type);
         $window = $order->confirmed_window_start ?: $order->requested_window_start;
         if ($window) $lines[] = ($order->confirmed_window_start ? 'Time: ' : 'Requested time: ') . $window;
+        if ($audience === 'customer' && $event === 'paid') {
+            $lines[] = 'Collection from Food by K';
+        }
         if ($order->isDelivery() && $order->distance_km > 0) {
             $lines[] = 'Delivery distance: ' . number_format($order->distance_km, 1) . ' km';
         }

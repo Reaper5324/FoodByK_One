@@ -295,6 +295,7 @@ class PaymentService {
         }
 
         (new NotificationService())->notifyOrderEvent($order, $event, 'customer');
+        (new NotificationService())->notifyOrderEvent($order, $event, 'staff');
         (new PushService())->notifyCustomerOfOrderStatus($order, $event);
         return ['success' => true];
     }

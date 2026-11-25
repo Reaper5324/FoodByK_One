@@ -93,6 +93,10 @@ $targetedItems = [
 $targetedPercentage = new Promotion(discount_type: Promotion::TYPE_PERCENTAGE, discount_value: 50.0);
 $targetedPercentage->target_product_ids = [1];
 expect($targetedPercentage->calculateDiscount(80.0, $targetedItems) === 30.0, 'Targeted percentage must discount only selected products.');
+$paidBasisPercentage = new Promotion(discount_type: Promotion::TYPE_PERCENTAGE, discount_value: 50.0);
+$paidBasisPercentage->target_product_ids = [1];
+$bogoPriceItems = [['product_id' => 1, 'quantity' => 4, 'paid_quantity' => 2, 'unit_price' => 30.0]];
+expect($paidBasisPercentage->calculateDiscount(120.0, $bogoPriceItems) === 30.0, 'Percentage discounts must use only paid item quantities when a BOGO offer adds free units.');
 expect($targetedPercentage->eligibleProductNames($targetedItems) === ['Kota'], 'Promotion checkout targets must reflect eligible basket items.');
 $targetedFixed = new Promotion(discount_type: Promotion::TYPE_FIXED_AMOUNT, discount_value: 50.0);
 $targetedFixed->target_product_ids = [2];

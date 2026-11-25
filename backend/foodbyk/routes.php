@@ -27,6 +27,7 @@ function registerRoutes(Router $router): void {
     $customer = [new AuthMiddleware(), RoleMiddleware::customer(), new CsrfMiddleware()];
     $customerProtected = [new AuthMiddleware(), RoleMiddleware::customer(), new CsrfMiddleware(), new CustomerPolicyMiddleware()];
     $customerReadProtected = [new AuthMiddleware(), RoleMiddleware::customer(), new CustomerPolicyMiddleware()];
+    $router->post('/promotions/validate-cart', [PromotionController::class, 'validateCart'], [new AuthMiddleware(), RoleMiddleware::customer(), new CustomerPolicyMiddleware()]);
     $staff = [new AuthMiddleware(), RoleMiddleware::staffOrAdmin(), new CsrfMiddleware()];
     $admin = [new AuthMiddleware(), RoleMiddleware::admin(), new CsrfMiddleware()];
 

@@ -4,15 +4,17 @@ class AdminSettingsService {
 
     // Only these settings may be changed through this endpoint.
     private const ALLOWED_FIELDS = [
-        'business_lat', 'business_long', 'delivery_radius_km', 'collection_radius_km',
-        'delivery_fee', 'free_delivery_threshold', 'trading_hours_start', 'trading_hours_end',
-        'delivery_enabled', 'collection_enabled', 'slot_duration_minutes', 'max_orders_per_slot', 'max_advance_booking_days',
+        'trading_hours_start', 'trading_hours_end',
+        'collection_enabled', 'slot_duration_minutes', 'max_orders_per_slot', 'max_advance_booking_days',
         'max_item_quantity', 'max_cart_items', 'minimum_order_amount', 'enforce_minimum_order', 'ordering_enabled',
         'business_phone', 'business_address', 'admin_email_2fa_enabled',
     ];
 
     public function updateSettings(array $input): array {
         $settings = BusinessSettings::current();
+        $settings->delivery_enabled = false;
+        $settings->delivery_fee = 0.0;
+        $settings->free_delivery_threshold = 0.0;
         $schedule = null;
 
         if (array_key_exists('trading_hours', $input)) {
@@ -32,6 +34,9 @@ class AdminSettingsService {
 
             $settings->$field = $this->castField($field, $value);
         }
+        $settings->delivery_enabled = false;
+        $settings->delivery_fee = 0.0;
+        $settings->free_delivery_threshold = 0.0;
 
         $db = Database::getConnection();
         try {
@@ -56,6 +61,9 @@ class AdminSettingsService {
 
     public function getSettings(): array {
         $settings = BusinessSettings::current();
+        $settings->delivery_enabled = false;
+        $settings->delivery_fee = 0.0;
+        $settings->free_delivery_threshold = 0.0;
         $settings->trading_hours = BusinessSettings::tradingSchedule();
         return $this->success($settings);
     }
@@ -90,7 +98,7 @@ class AdminSettingsService {
     }
 
     public function listPromotions(): array {
-        $promotions = Promotion::findAll();
+        $promotions = array_values(array_filter(Promotion::findAll(), static fn(Promotion $promotion) => $promotion->discount_type !== Promotion::TYPE_FREE_DELIVERY));
         usort($promotions, fn(Promotion $a, Promotion $b) => $b->id <=> $a->id);
         return $this->success(Promotion::attachTargets($promotions));
     }
@@ -98,6 +106,7 @@ class AdminSettingsService {
     public function addPromotion(array $input): array {
         $code = trim((string) ($input['code'] ?? ''));
         $type = (string) ($input['discount_type'] ?? '');
+        if ($type === Promotion::TYPE_FREE_DELIVERY) return $this->failure('Free delivery promotions are unavailable while the business is collection only.');
         $value = $input['discount_value'] ?? null;
         $start = $input['start_date'] ?? null;
         $end   = $input['end_date'] ?? null;
@@ -111,7 +120,7 @@ class AdminSettingsService {
         }
         if ($active === null) return $this->failure('Invalid promotion status.');
         if ($targetIds === null) return $this->failure('Choose valid active menu items for this promotion.');
-        if (!in_array($type, [Promotion::TYPE_PERCENTAGE, Promotion::TYPE_FIXED_AMOUNT, Promotion::TYPE_BUY_ONE_GET_ONE, Promotion::TYPE_FREE_DELIVERY], true)) {
+        if (!in_array($type, [Promotion::TYPE_PERCENTAGE, Promotion::TYPE_FIXED_AMOUNT, Promotion::TYPE_BUY_ONE_GET_ONE], true)) {
             return $this->failure('Invalid discount type.');
         }
         if ($type === Promotion::TYPE_BUY_ONE_GET_ONE && count($targetIds) !== 1) {
@@ -162,9 +171,13 @@ class AdminSettingsService {
         if ($promotion === null) {
             return $this->failure('Promotion not found.');
         }
+        if ($promotion->discount_type === Promotion::TYPE_FREE_DELIVERY) {
+            return $this->failure('This promotion is disabled because the business is collection only.');
+        }
 
         $code = strtoupper(trim((string) ($input['code'] ?? $promotion->code)));
         $type = (string) ($input['discount_type'] ?? $promotion->discount_type);
+        if ($type === Promotion::TYPE_FREE_DELIVERY) return $this->failure('Free delivery promotions are unavailable while the business is collection only.');
         $value = $input['discount_value'] ?? $promotion->discount_value;
         $start = array_key_exists('start_date', $input) ? $input['start_date'] : $promotion->start_date;
         $end = array_key_exists('end_date', $input) ? $input['end_date'] : $promotion->end_date;
@@ -181,7 +194,7 @@ class AdminSettingsService {
         if ($duplicate !== null && $duplicate->id !== $promotion->id) {
             return $this->failure('A promotion with this code already exists.');
         }
-        if (!in_array($type, Promotion::SUPPORTED_TYPES, true)) {
+        if (!in_array($type, [Promotion::TYPE_PERCENTAGE, Promotion::TYPE_FIXED_AMOUNT, Promotion::TYPE_BUY_ONE_GET_ONE], true)) {
             return $this->failure('Invalid discount type.');
         }
         if ($type === Promotion::TYPE_BUY_ONE_GET_ONE && count($targetIds) !== 1) {

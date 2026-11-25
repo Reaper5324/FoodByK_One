@@ -13,7 +13,7 @@ public function __construct(
     public float   $free_delivery_threshold = 0.0,
     public string  $trading_hours_start   = '09:00:00',
     public string  $trading_hours_end     = '20:00:00',
-    public bool    $delivery_enabled      = true,
+    public bool    $delivery_enabled      = false,
     public bool    $collection_enabled    = true,
     public int     $slot_duration_minutes = 30,
     public int     $max_orders_per_slot   = 10,

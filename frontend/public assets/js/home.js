@@ -150,7 +150,7 @@ async function loadHomePromotions() {
         const result = await response.json();
         if (!result.success || !Array.isArray(result.data) || result.data.length === 0) { list.replaceChildren(...fallback); return; }
 
-        const promotions = result.data.slice().sort((a, b) => {
+        const promotions = result.data.filter((item) => item.discount_type !== "free_delivery").slice().sort((a, b) => {
             const dateDifference = new Date(b.created_at || 0) - new Date(a.created_at || 0);
             return dateDifference || Number(b.id || 0) - Number(a.id || 0);
         });
@@ -178,7 +178,7 @@ function showLatestPromotion(promotion) {
     if (type === "percentage" && Number.isFinite(value)) title = `${value}% off`;
     else if (type === "fixed_amount" && Number.isFinite(value)) title = `R${value.toFixed(2).replace(/\.00$/, "")} off`;
     else if (type === "buy_one_get_one") title = "Buy one, get one free per paid item";
-    else if (type === "free_delivery") title = "Free delivery";
+    else if (type === "free_delivery") return;
 
     document.getElementById("promotionModalTitle").textContent = title;
     document.getElementById("promotionModalDescription").textContent = promotionEligibilityText(promotion);
@@ -221,7 +221,6 @@ function createPromotionCard(promotion) {
     if (type === "percentage") title.textContent = `${value}% off`;
     else if (type === "fixed_amount") title.textContent = `R${value.toFixed(2).replace(/\.00$/, "")} off`;
     else if (type === "buy_one_get_one") title.textContent = "Buy one, get one free per paid item";
-    else if (type === "free_delivery") title.textContent = "Free delivery";
     else title.textContent = "Food by K special";
 
     const description = document.createElement("p");
@@ -246,9 +245,7 @@ function promotionEligibilityText(promotion) {
     const appliesTo = targets.length ? `Applies to ${targets.join(", ")}. ` : "Applies across eligible orders. ";
     const terms = promotion.discount_type === "buy_one_get_one"
         ? "Get one matching free item for every paid eligible item. One promotion code may be used per order."
-        : promotion.discount_type === "free_delivery"
-            ? "For delivery orders only."
-            : "Discount is calculated at checkout.";
+        : "Discount is calculated at checkout.";
     return `${appliesTo}${terms}`;
 }
 
