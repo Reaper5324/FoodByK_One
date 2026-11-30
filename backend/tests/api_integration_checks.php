@@ -318,8 +318,8 @@ try {
         'Origin: https://foodbyks.netlify.app',
     ], $cookieFile);
     apiExpect(($foreignAddressPreview['json']['success'] ?? true) === false
-        && str_contains((string) ($foreignAddressPreview['json']['error'] ?? ''), 'address not found'),
-        'Delivery checkout must reject an address owned by another customer.');
+        && str_contains((string) ($foreignAddressPreview['json']['error'] ?? ''), 'Collection is the only available fulfilment option.'),
+        'Delivery checkout must be rejected while checkout is collection-only.');
     $crossCustomerUpdate = apiRequest('PUT', '/cart/items/' . $cartItemId, ['quantity' => 2], [
         'X-CSRF-Token: ' . ($secondMe['headers']['x-csrf-token'] ?? ''),
         'Origin: https://foodbyks.netlify.app',
