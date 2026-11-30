@@ -958,6 +958,7 @@ Tests performed:
 PHP lint and scoped `git diff --check` passed. No DB-backed execution.
 Results:
 Race test cleanup now safely guards cases where transaction setup or cURL initialization fails.
+
 Outstanding issues:
 Need review of the current shared AddressService patch and API test once Copilot's AuthService change is complete; no author has claimed the AddressService patch.
 Next action:
@@ -1010,6 +1011,24 @@ Next action:
 Copilot returns final review; Codex decides commit readiness and records any remaining limitations.
 
 # operator Human
+
+## Copilot — CI failures and address-race follow-up
+
+Registration rate-limit root cause:
+`RateLimitMiddleware` derived its expiry cutoff using PHP `date()` in `Africa/Johannesburg`, then compared it with MySQL `TIMESTAMP` records in the CI server's UTC session. The cutoff was two hours ahead and cleanup removed fresh attempts between requests. The shared `InputValidator::normaliseEmail()` now serves registration and rate-limit tracking, and the expiry cutoff comes from MySQL `CURRENT_TIMESTAMP`.
+
+Apache shell root cause:
+The failing revision stored `apache_startup_checks.sh` with CRLF line endings, so `/bin/sh` interpreted `set -eu` with an illegal trailing carriage return. The file was normalized to LF in `fe08b15`; the script is POSIX-compatible and still runs under `sh`.
+
+CI run #293 verified the registration checks, PHP lint, model/security checks, Apache startup checks, DB schema, API startup, UI, RAG, and load tests. The API integration run then failed at the address-race lock observation (the prior `SHOW FULL PROCESSLIST` query depended on an exact prepared-statement string and a `State` containing “lock”).
+
+Follow-up:
+- Replaced the fragile process-list string/state check with a MySQL 8 `performance_schema.data_lock_waits`/`data_locks` query matching the waiting lock on this customer's `users` primary-key row.
+- Added HTTP status, cURL error, and response-body context to the assertion failure.
+- Local PHP lint for `api_integration_checks.php` and `model_checks.php`, model checks, and `git diff --check` pass. The MySQL-backed race test has not yet been rerun after this adjustment; the current CI run #293 remains failed on the old assertion.
+- Confirmed no local MySQL binary/package/service, WSL distribution, or listener on TCP 3306; `TEST_DB_NAME` and `API_BASE_URL` are unset. No database server was installed.
+
+The shared rate-limit code is in commit `391bb6474fa9727ba9a47b1903f4d64bd0adb179`. No deployment was performed. The overall pipeline is not green until CI reruns and passes the updated race test.
 
 I should have Mysql installed
 ## [19:42] Codex — final backend review received

@@ -643,24 +643,35 @@ try {
         $running = 0;
         $lockWaitObserved = false;
         $lockWaitDeadline = microtime(true) + 10;
+        $customerLockWait = $pdo->prepare(
+            "SELECT COUNT(*)
+             FROM performance_schema.data_lock_waits AS waits
+             INNER JOIN performance_schema.data_locks AS requested_lock
+               ON requested_lock.ENGINE = waits.ENGINE
+              AND requested_lock.ENGINE_LOCK_ID = waits.REQUESTING_ENGINE_LOCK_ID
+             WHERE requested_lock.OBJECT_SCHEMA = DATABASE()
+               AND requested_lock.OBJECT_NAME = 'users'
+               AND requested_lock.INDEX_NAME = 'PRIMARY'
+               AND requested_lock.LOCK_DATA = ?
+               AND requested_lock.LOCK_STATUS = 'WAITING'"
+        );
         do {
             $multiStatus = curl_multi_exec($addressRaceMulti, $running);
             apiExpect($multiStatus === CURLM_OK, 'The stale-address API request must start successfully.');
-            foreach ($pdo->query('SHOW FULL PROCESSLIST')->fetchAll(PDO::FETCH_ASSOC) as $process) {
-                $query = (string) ($process['Info'] ?? '');
-                $state = strtolower((string) ($process['State'] ?? ''));
-                if (str_contains($query, 'SELECT id FROM users WHERE id = ? FOR UPDATE')
-                    && str_contains($state, 'lock')) {
-                    $lockWaitObserved = true;
-                    break;
-                }
-            }
+            $customerLockWait->execute([(string) $primaryUserId]);
+            $lockWaitObserved = (int) $customerLockWait->fetchColumn() > 0;
             if ($lockWaitObserved || $running === 0) break;
             curl_multi_select($addressRaceMulti, 0.05);
         } while (microtime(true) < $lockWaitDeadline);
 
+        $addressRaceResponseBody = (string) curl_multi_getcontent($addressRaceHandle);
+        $addressRaceStatus = (int) curl_getinfo($addressRaceHandle, CURLINFO_RESPONSE_CODE);
+        $addressRaceCurlError = curl_error($addressRaceHandle);
         apiExpect($lockWaitObserved,
-            'The API request must reach the customer-row lock after reading the original address before the race fixture proceeds.');
+            'The API request must reach the customer-row lock after reading the original address before the race fixture proceeds. '
+            . 'Observed HTTP ' . $addressRaceStatus
+            . ', cURL error: ' . ($addressRaceCurlError !== '' ? $addressRaceCurlError : 'none')
+            . ', response: ' . substr($addressRaceResponseBody, 0, 500));
 
         $updatedRaceAddress = [
             'raw_address' => '2 Concurrent Race Street, Lenasia, Gauteng, 1827',
