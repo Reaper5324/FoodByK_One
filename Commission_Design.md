@@ -1,92 +1,49 @@
-# Commission System — Phase E Review
+# Menu Commission Pricing
 
-This document supersedes the earlier Phase B draft. The implemented contract is intentionally narrower than a settlement or payout system.
+## Pricing behavior
 
-## Current contract
+- `products.price` is the restaurant's original base price and is never rewritten by commission updates.
+- The server calculates the customer-facing price from that base price and the current configuration using integer cents and half-up rounding.
+- Public product responses expose the calculated selling price as `price`. Admin product responses include both `base_price` and `selling_price`.
+- Menu reads, search results, cart totals, checkout quotes, order snapshots, and PayFast charges use the calculated selling price. Product option prices remain separate and unchanged.
+- Commission is included in item prices; it is not a separate order fee.
+- Disabling commission returns the base price. Re-enabling or changing the percentage recalculates from the stored base, so changes never compound.
 
-- `products.price` remains the original base price. Public product `price` is the current selling price; admin product responses distinguish `base_price`, `selling_price`, and `proposed_selling_price`.
-- The draft proposal is a flat 653 bps on product base price, calculated with integer cents and half-up rounding. Product option deltas remain unchanged.
-- Draft configuration does not change customer prices. There is no activation API; settlement, discount/refund allocation, and tax decisions remain launch blockers.
-- The R97 / 3.20% / R2.00 / R1.02 assumptions derive a 653 bps illustrative flat rate. `(P + R3.02) / 0.968` is a separate basket-level illustration, not the live price formula.
-- New orders may store nullable commission snapshots. Historical rows are not backfilled. Validated successful PayFast ITNs are the only source for reported PayFast fees/net amounts; estimates are labeled and no payout/net-settlement claim is made.
+## Admin controls and financial records
 
-## API
+Administrators use the existing Settings page and `/admin/commission/config` endpoints to set a percentage, enable/disable commission, and provide an audit reason. Updates are revision-checked, persisted, and recorded in `commission_configuration_history`. Commission controls and financial reporting require the admin role.
 
-All commission endpoints require an authenticated administrator:
+Each new order snapshots its configuration revision, enabled state, percentage, base subtotal, gross item commission, and configured per-order operating-cost estimates. Each order item snapshots the base unit price, commission amount, and applied rate. Existing orders are not rewritten when settings change.
 
-- `GET /admin/commission/config` returns the draft configuration and backend-generated examples.
-- `PUT /admin/commission/config` requires `expected_revision`, `reference_base_subtotal`, `payfast_percent_bps`, `payfast_fixed_fee`, `whatsapp_per_order`, and an audit `reason`. It recalculates the flat rate, increments the revision, and writes history transactionally. Stale revisions and activation attempts are rejected.
-- `GET /admin/commission/history` returns recent revision, administrator, reason, and timestamp records.
+The admin financial report includes commission-bearing orders, paid-order commission by item, customer order totals, restaurant base-price value, and reported or estimated PayFast and API costs. Gross item commission is shown separately from expenses and is not represented as profit. Where promotions reduce a basket total, the recorded gross commission is the pre-discount item-price uplift; no claim is made that this equals settled platform revenue.
 
-Commission assumptions and ledger fields are not exposed through customer or staff order serializers.
+PayFast charge amounts continue to come from the trusted persisted order total. Successful PayFast ITNs may record actual fee/net amounts; configured fee assumptions are labeled as estimates.
 
-## Migration
+## Database rollout
 
 ### Fresh database
 
-Run `backend/foodbyk/database/migration.sql` against a newly created database using the established deployment process. It creates and seeds the draft configuration and audit-history tables and includes nullable order, item, and payment snapshot fields.
+Run `backend/foodbyk/database/migration.sql` against a newly created database using the established deployment process. Commission/order/item/payment snapshot columns are included in this schema.
 
 ### Existing database
 
 1. Take and verify a restorable database backup.
-2. Schedule a maintenance window and confirm the target schema is the intended FoodByK database.
-3. Apply `backend/foodbyk/database/commission_system_upgrade.sql` exactly once. It uses guarded table creation but its `ALTER TABLE` statements are not rerunnable.
-4. Deploy the application code only after schema verification.
-5. Run `backend/tests/database_checks.php` and `backend/tests/api_integration_checks.php` against an isolated database named exactly `foodbyk_test` before production rollout.
+2. Confirm the target database and deployment window.
+3. If commission tables and snapshots have not yet been installed, apply `backend/foodbyk/database/commission_system_upgrade.sql` once. Its `ALTER TABLE` statements are not rerunnable.
+4. Apply `backend/foodbyk/database/commission_cost_snapshot_upgrade.sql` once after the commission upgrade. It adds the per-order email-cost snapshot column.
+5. Verify the schema and run the database/API checks against an isolated database named exactly `foodbyk_test` before production rollout.
 
-The upgrade inserts the initial draft row if absent and leaves all historical order/item rows unchanged and nullable.
+No product-price backfill is required: existing `products.price` values remain base prices and are transformed dynamically on every menu read. Historical order and order-item prices remain unchanged; their new commission snapshot columns remain null.
 
-## Rollback
+## Tests
 
-Do not roll back production without owner approval and a verified backup. No rollback has been executed.
+Run backend domain/security checks with:
 
-### Recommended application-only rollback
-
-Disable commission routes and deploy the pre-commission application while preserving the commission tables and nullable snapshot data for audit. The configuration remains draft, so existing product base prices are still the public prices.
-
-### Full schema rollback
-
-Only after the feature is disabled, all relevant data is exported, and the owner approves permanent loss of commission configuration/history/order snapshots/payment-cost records:
-
-```sql
-ALTER TABLE payments
-    DROP COLUMN payfast_fee_reported,
-    DROP COLUMN payfast_net_reported,
-    DROP COLUMN payfast_fee_estimate,
-    DROP COLUMN payfast_fee_source;
-
-ALTER TABLE order_items
-    DROP COLUMN base_unit_price,
-    DROP COLUMN commission_unit_amount,
-    DROP COLUMN commission_rate_bps;
-
-ALTER TABLE orders
-    DROP COLUMN commission_config_revision,
-    DROP COLUMN commission_status,
-    DROP COLUMN commission_rate_bps,
-    DROP COLUMN base_subtotal,
-    DROP COLUMN commission_gross_amount,
-    DROP COLUMN commission_whatsapp_cost_estimate,
-    DROP COLUMN commission_payfast_percent_bps,
-    DROP COLUMN commission_payfast_fixed_fee_cents,
-    DROP COLUMN commission_source;
-
-ALTER TABLE products
-    MODIFY price DECIMAL(8,2) NOT NULL;
-
-DROP TABLE commission_configuration_history;
-DROP TABLE commission_configurations;
+```sh
+php backend/tests/model_checks.php
+php backend/tests/security_checks.php
 ```
 
-MySQL DDL may auto-commit; this is a destructive manual procedure, not a transactional migration. Verify the backup and export before running it. Remove the corresponding controller, service, routes, admin UI, serializers, and tests from the application release as a separate reviewed code rollback.
+Database-backed migration and API checks are in `backend/tests/database_checks.php` and `backend/tests/api_integration_checks.php`; use only the isolated `foodbyk_test` database as described in `backend/tests/README.md`. The admin settings and menu-price browser checks are in `frontend/tests/ui/commission-admin.spec.js`.
 
-## Phase E verification status
-
-- PHP lint, backend model checks, and backend security checks passed.
-- Focused commission browser tests passed (2/2). The latest full frontend suite had 19/20 pass; the remaining existing customer-pages test fails because `loyalty.html` has no `home-footer`. This is unrelated to commission and was not changed.
-- Formula checks returned 653 bps and R158.08 for the R150 basket illustration.
-- MySQL-backed database/API integration has not run: `TEST_DB_NAME` is not configured as the required isolated `foodbyk_test`.
-- PayFast ITN/refund integration scenarios have not been exercised. ITN validation calls PayFast's online validator; no provider requests or merchant-account behavior were tested.
-- Production migration/rollback has not been executed or verified.
-
-**Release gate:** do not deploy until the unrelated UI failure is resolved or accepted, the isolated database/API suite and required payment/refund scenarios pass, merchant settlement and unresolved allocation/tax decisions are confirmed, and the owner approves deployment.
+PayFast settlement behavior and live merchant-account values still require sandbox/staging validation. No production migration or payment-provider request is run by the automated checks.

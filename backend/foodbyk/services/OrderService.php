@@ -514,7 +514,8 @@ class OrderService {
                 $commissionConfiguration->whatsapp_per_order_cents,
                 $commissionConfiguration->payfast_percent_bps,
                 $commissionConfiguration->payfast_fixed_fee_cents,
-                $commissionConfiguration->source_label
+                $commissionConfiguration->source_label,
+                $commissionConfiguration->email_cost_cents
             );
             if ($cartSettings->enforce_minimum_order && $subtotal < $cartSettings->minimum_order_amount) {
                 throw new \Exception('The minimum order is R' . number_format($cartSettings->minimum_order_amount, 2) . '. Add more items before placing your order.');

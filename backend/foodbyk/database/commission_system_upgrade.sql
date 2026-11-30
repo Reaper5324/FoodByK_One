@@ -32,7 +32,7 @@ INSERT IGNORE INTO commission_configurations (
 ) VALUES (
     1, 1, 'draft', 653, 97.00, 320, 2.00, 1.02, 0.00,
     'launch_assumption',
-    'Owner-provided launch assumptions; not verified merchant settlement costs. Draft until settlement, discount/refund allocation, and tax decisions are confirmed.'
+    'Initial example rate from launch assumptions. Disabled by default; an administrator must configure and enable the approved percentage.'
 );
 
 CREATE TABLE IF NOT EXISTS commission_configuration_history (

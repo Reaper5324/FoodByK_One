@@ -97,6 +97,7 @@ $pdo = new PDO(
     getenv('TEST_DB_PASS') ?: '',
     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
 );
+$originalCommissionConfig = $pdo->query('SELECT * FROM commission_configurations WHERE id = 1')->fetch(PDO::FETCH_ASSOC);
 $email = 'api-check-' . bin2hex(random_bytes(8)) . '@example.test';
 $secondEmail = 'api-check-owner-' . bin2hex(random_bytes(8)) . '@example.test';
 $adminEmail = 'api-check-admin-' . bin2hex(random_bytes(8)) . '@example.test';
@@ -105,10 +106,12 @@ $secondCookieFile = tempnam(sys_get_temp_dir(), 'foodbyk-cookie-');
 $adminCookieFile = tempnam(sys_get_temp_dir(), 'foodbyk-cookie-');
 $password = 'BlueRiver!9072';
 $productId = null;
+$secondProductId = null;
 $createdCategoryId = null;
 $adminUserId = null;
 $originalAdminEmail2fa = null;
 $originalDeliveryEnabled = null;
+$originalCommissionConfig = null;
 $legacyFreeDeliveryPromotionId = null;
 $originalCapacity = null;
 $originalAdvance = null;
@@ -267,51 +270,68 @@ try {
     $commissionConfig = apiRequest('GET', '/admin/commission/config', null, [], $adminCookieFile);
     apiExpect(($commissionConfig['json']['success'] ?? false)
         && ($commissionConfig['json']['data']['status'] ?? '') === 'draft'
+        && ($commissionConfig['json']['data']['enabled'] ?? true) === false
         && (int) ($commissionConfig['json']['data']['commission_rate_bps'] ?? 0) === 653,
-        'Admins must see the assumption-labeled draft commission configuration and derived rate.');
+        'Admins must see the persisted commission percentage and disabled state.');
     apiExpect(($commissionConfig['json']['data']['proposed_price_examples'][0]['proposed_selling_price'] ?? '') === '103.33',
         'Admin commission examples must be returned by the backend using the approved cent-rounded rate.');
     $commissionRevision = (int) ($commissionConfig['json']['data']['revision'] ?? 0);
     $commissionUpdate = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision,
+        'commission_rate_bps' => 1000,
+        'enabled' => true,
         'reference_base_subtotal' => '97.00',
         'payfast_percent_bps' => 320,
         'payfast_fixed_fee' => '2.00',
         'whatsapp_per_order' => '1.02',
-        'reason' => 'Verify the launch assumption calculation',
+        'email_cost' => '0.25',
+        'reason' => 'Enable 10 percent menu commission',
     ], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
     ], $adminCookieFile);
     apiExpect(($commissionUpdate['json']['success'] ?? false)
-        && (int) ($commissionUpdate['json']['data']['commission_rate_bps'] ?? 0) === 653
-        && ($commissionUpdate['json']['data']['status'] ?? '') === 'draft',
-        'Commission assumption updates must recalculate the flat rate without activating it.');
+        && (int) ($commissionUpdate['json']['data']['commission_rate_bps'] ?? 0) === 1000
+        && ($commissionUpdate['json']['data']['status'] ?? '') === 'active'
+        && ($commissionUpdate['json']['data']['enabled'] ?? false) === true,
+        'An administrator must be able to set and enable a direct 10 percent commission rate.');
     $staleCommissionUpdate = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision,
-        'reference_base_subtotal' => '97.00',
-        'payfast_percent_bps' => 320,
-        'payfast_fixed_fee' => '2.00',
-        'whatsapp_per_order' => '1.02',
+        'commission_rate_bps' => 1500,
+        'enabled' => true,
         'reason' => 'Stale update must be rejected',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     apiExpect(($staleCommissionUpdate['json']['success'] ?? true) === false,
         'Commission updates must reject a stale expected revision.');
-    $blockedCommissionActivation = apiRequest('PUT', '/admin/commission/config', [
+    $disabledCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision + 1,
-        'reference_base_subtotal' => '97.00',
-        'payfast_percent_bps' => 320,
-        'payfast_fixed_fee' => '2.00',
-        'whatsapp_per_order' => '1.02',
-        'reason' => 'Activation gate must remain in place',
-        'status' => 'active',
+        'commission_rate_bps' => 1500,
+        'enabled' => false,
+        'reason' => 'Verify commission can be disabled',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
-    apiExpect(($blockedCommissionActivation['json']['success'] ?? true) === false,
-        'Commission activation must remain blocked until settlement, allocation, and tax decisions are confirmed.');
+    apiExpect(($disabledCommission['json']['success'] ?? false)
+        && ($disabledCommission['json']['data']['status'] ?? '') === 'draft'
+        && (int) ($disabledCommission['json']['data']['commission_rate_bps'] ?? 0) === 1500,
+        'Disabling commission must preserve the configured percentage without applying it to prices.');
+    $reenabledCommission = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => $commissionRevision + 2,
+        'commission_rate_bps' => 1000,
+        'enabled' => true,
+        'reason' => 'Restore 10 percent for price integration checks',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($reenabledCommission['json']['success'] ?? false)
+        && ($reenabledCommission['json']['data']['status'] ?? '') === 'active'
+        && (int) ($reenabledCommission['json']['data']['commission_rate_bps'] ?? 0) === 1000,
+        'Re-enabling commission must apply the new configured rate from base prices.');
     $commissionHistory = apiRequest('GET', '/admin/commission/history', null, [], $adminCookieFile);
     apiExpect(($commissionHistory['json']['success'] ?? false)
-        && (int) ($commissionHistory['json']['data'][0]['revision'] ?? 0) === $commissionRevision + 1,
+        && (int) ($commissionHistory['json']['data'][0]['revision'] ?? 0) === $commissionRevision + 3,
         'Admins must be able to read an audit history entry for each saved commission revision.');
+    $adminCommissionFinancials = apiRequest('GET', '/admin/commission/financials', null, [], $adminCookieFile);
+    apiExpect(($adminCommissionFinancials['json']['success'] ?? false)
+        && array_key_exists('commission_gross', $adminCommissionFinancials['json']['data'] ?? [])
+        && array_key_exists('payfast_fees_reported', $adminCommissionFinancials['json']['data'] ?? []),
+        'Administrators must be able to review commission revenue separately from payment operating costs.');
     $enableAdminEmail2fa = apiRequest('PUT', '/admin/settings', ['admin_email_2fa_enabled' => true, 'delivery_enabled' => true], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -402,8 +422,19 @@ try {
     apiExpect($customerAdminAttempt['status'] === 403, 'Customer sessions must not access admin resources.');
     $customerProductAdminAttempt = apiRequest('GET', '/admin/products', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect($customerProductAdminAttempt['status'] === 403, 'Customer sessions must not access administrative product data.');
+    $customerProductCreateAttempt = apiRequest('POST', '/admin/products', [
+        'category_id' => 1,
+        'name' => 'Unauthorized commission item',
+        'base_price' => '50.00',
+        'is_available' => true,
+        'status' => 'active',
+    ], ['X-CSRF-Token: ' . $me['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $cookieFile);
+    apiExpect($customerProductCreateAttempt['status'] === 403,
+        'Non-admin users must not create menu items or bypass server-side commission pricing.');
     $customerCommissionAttempt = apiRequest('GET', '/admin/commission/config', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect($customerCommissionAttempt['status'] === 403, 'Customer sessions must not access commission assumptions or history.');
+    $customerCommissionFinancialsAttempt = apiRequest('GET', '/admin/commission/financials', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
+    apiExpect($customerCommissionFinancialsAttempt['status'] === 403, 'Customer sessions must not access commission financial records.');
     $profileAfterRejectedWrites = apiRequest('GET', '/auth/me', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect(($profileAfterRejectedWrites['json']['data']['full_name'] ?? '') === 'Integration Customer Updated',
         'Rejected CSRF attempts must not mutate customer profile data.');
@@ -418,9 +449,40 @@ try {
     }
     $minimumOrder = (float) $pdo->query('SELECT minimum_order_amount FROM business_settings WHERE id = 1')->fetchColumn();
     $testProductPrice = max(10.00, $minimumOrder + 1.00);
-    $insertProduct = $pdo->prepare('INSERT INTO products (category_id, name, description, price, is_available, status) VALUES (?, ?, ?, ?, 1, ?)');
-    $insertProduct->execute([$categoryId, 'Cart API check ' . bin2hex(random_bytes(4)), 'Temporary cart integration fixture.', $testProductPrice, 'active']);
-    $productId = (int) $pdo->lastInsertId();
+    $testSellingPrice = round($testProductPrice * 1.10, 2);
+    $createdProduct = apiRequest('POST', '/admin/products', [
+        'category_id' => $categoryId,
+        'name' => 'Cart API check ' . bin2hex(random_bytes(4)),
+        'description' => 'Temporary cart integration fixture.',
+        'base_price' => $testProductPrice,
+        'is_available' => true,
+        'status' => 'active',
+        'options' => [],
+    ], [
+        'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $adminCookieFile);
+    apiExpect($createdProduct['status'] === 201 && ($createdProduct['json']['success'] ?? false)
+        && (float) ($createdProduct['json']['data']['base_price'] ?? -1) === $testProductPrice
+        && (float) ($createdProduct['json']['data']['selling_price'] ?? -1) === $testSellingPrice,
+        'Creating a new menu item must persist its base price and return the calculated customer price.');
+    $productId = (int) ($createdProduct['json']['data']['id'] ?? 0);
+    $secondCreatedProduct = apiRequest('POST', '/admin/products', [
+        'category_id' => $categoryId,
+        'name' => 'Second cart API check ' . bin2hex(random_bytes(4)),
+        'description' => 'Second temporary integration fixture.',
+        'base_price' => '20.00',
+        'is_available' => true,
+        'status' => 'active',
+        'options' => [],
+    ], [
+        'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $adminCookieFile);
+    apiExpect($secondCreatedProduct['status'] === 201 && ($secondCreatedProduct['json']['success'] ?? false)
+        && (float) ($secondCreatedProduct['json']['data']['selling_price'] ?? -1) === 22.00,
+        'A second new menu item must use the same active commission setting.');
+    $secondProductId = (int) ($secondCreatedProduct['json']['data']['id'] ?? 0);
     $adminProducts = apiRequest('GET', '/admin/products', null, ['Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $adminProduct = null;
     foreach ($adminProducts['json']['data'] ?? [] as $candidate) {
@@ -428,9 +490,9 @@ try {
     }
     apiExpect(is_array($adminProduct)
         && (float) ($adminProduct['base_price'] ?? -1) === $testProductPrice
-        && (float) ($adminProduct['selling_price'] ?? -1) === $testProductPrice
+        && (float) ($adminProduct['selling_price'] ?? -1) === $testSellingPrice
         && isset($adminProduct['proposed_selling_price']),
-        'Admin products must distinguish stored base price, current selling price, and draft proposal.');
+        'Admin products must distinguish the unchanged base price from the commission-inclusive selling price.');
     $basePriceUpdate = apiRequest('PUT', '/admin/products/' . $productId, [
         'category_id' => $categoryId,
         'name' => $adminProduct['name'],
@@ -444,8 +506,9 @@ try {
         'Origin: https://foodbyks.netlify.app',
     ], $adminCookieFile);
     apiExpect(($basePriceUpdate['json']['success'] ?? false)
-        && (float) ($basePriceUpdate['json']['data']['base_price'] ?? -1) === $testProductPrice,
-        'Admin product updates must accept an explicit base_price and preserve the original stored price.');
+        && (float) ($basePriceUpdate['json']['data']['base_price'] ?? -1) === $testProductPrice
+        && (float) ($basePriceUpdate['json']['data']['selling_price'] ?? -1) === $testSellingPrice,
+        'Admin product updates must preserve the base price and recalculate the current selling price.');
     $sellingPriceWrite = apiRequest('PUT', '/admin/products/' . $productId, [
         'category_id' => $categoryId,
         'name' => $adminProduct['name'],
@@ -459,9 +522,28 @@ try {
     apiExpect(($sellingPriceWrite['json']['success'] ?? true) === false,
         'Admin writes must reject client-supplied calculated selling prices.');
     $publicFixtureProduct = apiRequest('GET', '/products/' . $productId);
-    apiExpect((float) ($publicFixtureProduct['json']['data']['price'] ?? -1) === $testProductPrice
+    apiExpect((float) ($publicFixtureProduct['json']['data']['price'] ?? -1) === $testSellingPrice
         && !array_key_exists('base_price', $publicFixtureProduct['json']['data'] ?? []),
-        'Public product price must retain the customer selling-price contract without exposing base price.');
+        'Public product price must include the commission and must not expose the base price.');
+
+    $liveCommission = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => (int) $reenabledCommission['json']['data']['revision'],
+        'commission_rate_bps' => 1500,
+        'enabled' => true,
+        'reason' => 'Verify existing menu items reprice from base',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    $repricedExistingProduct = apiRequest('GET', '/products/' . $productId);
+    apiExpect(($liveCommission['json']['success'] ?? false)
+        && abs((float) ($repricedExistingProduct['json']['data']['price'] ?? -1) - round($testProductPrice * 1.15, 2)) < 0.001
+        && (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn() === $testProductPrice,
+        'Changing the commission must immediately reprice an existing product without overwriting its base price.');
+    $restoreCommission = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => (int) $liveCommission['json']['data']['revision'],
+        'commission_rate_bps' => 1000,
+        'enabled' => true,
+        'reason' => 'Restore 10 percent for cart integration checks',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($restoreCommission['json']['success'] ?? false), 'Commission integration fixture must restore the 10 percent setting.');
 
     $cartAdd = apiRequest('POST', '/cart/items', [
         'product_id' => $productId,
@@ -476,8 +558,10 @@ try {
     $cartItemId = (int) ($cartAdd['json']['data']['id'] ?? 0);
     apiExpect($cartItemId > 0, 'A successful cart add must return its cart item identifier.');
     $cartViewAfterAdd = apiRequest('GET', '/cart', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
-    apiExpect((float) ($cartViewAfterAdd['json']['data']['items'][0]['unit_price'] ?? -1) === $testProductPrice,
+    apiExpect((float) ($cartViewAfterAdd['json']['data']['items'][0]['unit_price'] ?? -1) === $testSellingPrice,
         'Client-supplied cart prices and ownership fields must not affect the server result.');
+    apiExpect((float) ($cartViewAfterAdd['json']['data']['total'] ?? -1) === $testSellingPrice,
+        'Cart totals must use the exact commission-inclusive price returned by the menu.');
     $legacyFreeDeliveryValidation = apiRequest('POST', '/promotions/validate-cart', ['code' => $freeDeliveryCode], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -707,6 +791,28 @@ try {
         apiExpect($persistedRaceAddress->fetchColumn() === $updatedRaceAddress['raw_address'],
             'A stale update must not overwrite the address already referenced by the concurrent historical order.');
     } finally {
+        if ($originalCommissionConfig !== false && is_array($originalCommissionConfig)) {
+            $currentRevision = (int) $pdo->query('SELECT revision FROM commission_configurations WHERE id = 1')->fetchColumn();
+            $restoreConfig = $pdo->prepare(
+                'UPDATE commission_configurations
+                 SET revision = ?, status = ?, commission_rate_bps = ?, reference_base_subtotal = ?,
+                     payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?, email_cost = ?,
+                     source_label = ?, source_notes = ?, updated_by = NULL
+                 WHERE id = 1'
+            );
+            $restoreConfig->execute([
+                $currentRevision + 1,
+                $originalCommissionConfig['status'],
+                $originalCommissionConfig['commission_rate_bps'],
+                $originalCommissionConfig['reference_base_subtotal'],
+                $originalCommissionConfig['payfast_percent_bps'],
+                $originalCommissionConfig['payfast_fixed_fee'],
+                $originalCommissionConfig['whatsapp_per_order'],
+                $originalCommissionConfig['email_cost'],
+                $originalCommissionConfig['source_label'],
+                $originalCommissionConfig['source_notes'],
+            ]);
+        }
         if ($pdo->inTransaction()) $pdo->rollBack();
         if ($addressRaceMulti !== null && $addressRaceHandle !== null) {
             $running = 1;
@@ -780,14 +886,30 @@ try {
     ], $cookieFile);
     apiExpect(($quoteCartAdd['json']['success'] ?? false), 'A cart line must be available for quote change verification.');
     $quoteCartItemId = (int) ($quoteCartAdd['json']['data']['id'] ?? 0);
+    $quoteSecondCartAdd = apiRequest('POST', '/cart/items', ['product_id' => $secondProductId, 'quantity' => 1], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($quoteSecondCartAdd['json']['success'] ?? false), 'A second menu item must be accepted in the same cart.');
     $quotePreview = apiRequest('POST', '/checkout/preview', ['fulfilment_type' => 'collection'], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
     ], $cookieFile);
+    $currentQuoteBasePrice = (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn();
+    $currentQuoteSellingPrice = round($currentQuoteBasePrice * 1.10, 2);
+    $quoteItemsByProduct = [];
+    foreach (($quotePreview['json']['data']['items'] ?? []) as $quoteItem) {
+        $quoteItemsByProduct[(int) ($quoteItem['product_id'] ?? 0)] = $quoteItem;
+    }
     $quoteFingerprint = $quotePreview['json']['data']['quote_fingerprint'] ?? null;
     apiExpect(($quotePreview['json']['success'] ?? false) && is_string($quoteFingerprint)
         && preg_match('/^[a-f0-9]{64}$/D', $quoteFingerprint) === 1,
         'Checkout preview must return a current quote fingerprint.');
+    apiExpect((float) ($quoteItemsByProduct[$productId]['unit_price'] ?? -1) === $currentQuoteSellingPrice
+        && (float) ($quoteItemsByProduct[$secondProductId]['unit_price'] ?? -1) === 22.00
+        && (float) ($quotePreview['json']['data']['subtotal'] ?? -1) === round($currentQuoteSellingPrice + 22.00, 2)
+        && (float) ($quotePreview['json']['data']['total'] ?? -1) === round($currentQuoteSellingPrice + 22.00, 2),
+        'Checkout totals for multiple items must match their commission-inclusive menu prices.');
     $pdo->prepare('UPDATE products SET price = price + 1.00 WHERE id = ?')->execute([$productId]);
     $staleQuoteSubmit = apiRequest('POST', '/checkout/submit', [
         'fulfilment_type' => 'collection',
@@ -808,6 +930,11 @@ try {
         'X-CSRF-Token: ' . ($secondMe['headers']['x-csrf-token'] ?? ''), 'Origin: https://foodbyks.netlify.app',
     ], $secondCookieFile);
     apiExpect(($secondCartAdd['json']['success'] ?? false), 'Second customer must have a cart for the capacity race.');
+    $secondCustomerSecondProductAdd = apiRequest('POST', '/cart/items', ['product_id' => $secondProductId, 'quantity' => 1], [
+        'X-CSRF-Token: ' . ($secondMe['headers']['x-csrf-token'] ?? ''), 'Origin: https://foodbyks.netlify.app',
+    ], $secondCookieFile);
+    apiExpect(($secondCustomerSecondProductAdd['json']['success'] ?? false),
+        'Second customer must be able to submit a two-item cart.');
     $originalCapacity = (int) $pdo->query('SELECT max_orders_per_slot FROM business_settings WHERE id = 1')->fetchColumn();
     $originalAdvance = (int) $pdo->query('SELECT max_advance_booking_days FROM business_settings WHERE id = 1')->fetchColumn();
     $pdo->exec('UPDATE business_settings SET max_orders_per_slot = 1, max_advance_booking_days = 30 WHERE id = 1');
@@ -850,10 +977,90 @@ try {
     $raceOrderCheck->execute([str_replace('T', ' ', $selectedSlot['start']), ...$raceCustomerIds]);
     apiExpect((int) $raceOrderCheck->fetchColumn() === 1,
         'Exactly one collection order must persist without an address, including when an address ID is supplied.');
+    $snapshotQuery = $pdo->prepare(
+        "SELECT o.id, o.customer_id, o.subtotal, o.base_subtotal, o.commission_gross_amount,
+                o.commission_rate_bps, o.commission_email_cost_estimate, p.amount AS payment_amount, oi.unit_price,
+                oi.product_id, oi.base_unit_price, oi.commission_unit_amount, oi.commission_rate_bps AS item_rate_bps
+         FROM orders o
+         JOIN order_items oi ON oi.order_id = o.id
+         JOIN payments p ON p.order_id = o.id
+         WHERE o.requested_window_start = ? AND o.customer_id IN (?, ?)
+           AND oi.product_id IN (?, ?)
+         ORDER BY o.id DESC, oi.product_id"
+    );
+    $snapshotQuery->execute([str_replace('T', ' ', $selectedSlot['start']), ...$raceCustomerIds, $productId, $secondProductId]);
+    $orderSnapshots = $snapshotQuery->fetchAll();
+    $currentBasePrice = (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn();
+    $snapshotSellingPrice = round($currentBasePrice * 1.10, 2);
+    $orderSnapshotsByProduct = [];
+    foreach ($orderSnapshots as $snapshot) {
+        $orderSnapshotsByProduct[(int) $snapshot['product_id']] = $snapshot;
+    }
+    $secondSnapshot = $orderSnapshotsByProduct[$secondProductId] ?? null;
+    $orderSnapshot = $orderSnapshotsByProduct[$productId] ?? null;
+    $expectedOrderBaseTotal = round($currentBasePrice + 20.00, 2);
+    $expectedOrderTotal = round($snapshotSellingPrice + 22.00, 2);
+    apiExpect(count($orderSnapshots) === 2
+        && $orderSnapshot !== null
+        && $secondSnapshot !== null
+        && (int) $orderSnapshot['commission_rate_bps'] === 1000
+        && (float) $orderSnapshot['base_unit_price'] === $currentBasePrice
+        && (float) $orderSnapshot['unit_price'] === $snapshotSellingPrice
+        && (float) $orderSnapshot['commission_unit_amount'] === round($snapshotSellingPrice - $currentBasePrice, 2)
+        && (int) $orderSnapshot['item_rate_bps'] === 1000
+        && (float) $secondSnapshot['base_unit_price'] === 20.00
+        && (float) $secondSnapshot['unit_price'] === 22.00
+        && (float) $secondSnapshot['commission_unit_amount'] === 2.00
+        && (int) $secondSnapshot['item_rate_bps'] === 1000
+        && (float) $orderSnapshot['base_subtotal'] === $expectedOrderBaseTotal
+        && (float) $orderSnapshot['commission_gross_amount'] === round($expectedOrderTotal - $expectedOrderBaseTotal, 2)
+        && (float) $orderSnapshot['commission_email_cost_estimate'] === 0.25
+        && (float) $orderSnapshot['payment_amount'] === $expectedOrderTotal
+        && (float) $orderSnapshot['subtotal'] === $expectedOrderTotal,
+        'Multi-item checkout must persist commission-inclusive item, order, cost, and payment snapshots from server-calculated prices.');
+    $historicalOrderId = (int) $orderSnapshot['id'];
+    $historicalSubtotal = (float) $orderSnapshot['subtotal'];
+    $historicalItemPrice = (float) $orderSnapshot['unit_price'];
+    $historicalRateChange = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => (int) $restoreCommission['json']['data']['revision'],
+        'commission_rate_bps' => 1500,
+        'enabled' => true,
+        'reason' => 'Verify historical order pricing remains fixed',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    $historicalOrderQuery = $pdo->prepare(
+        'SELECT o.subtotal, oi.unit_price
+         FROM orders o
+         JOIN order_items oi ON oi.order_id = o.id
+         WHERE o.id = ? AND oi.product_id = ?'
+    );
+    $historicalOrderQuery->execute([$historicalOrderId, $productId]);
+    $historicalOrderAfterRateChange = $historicalOrderQuery->fetch();
+    apiExpect(($historicalRateChange['json']['success'] ?? false)
+        && $historicalOrderAfterRateChange !== false
+        && (float) $historicalOrderAfterRateChange['subtotal'] === $historicalSubtotal
+        && (float) $historicalOrderAfterRateChange['unit_price'] === $historicalItemPrice,
+        'Changing current commission settings must not recalculate historical order or item prices.');
+    $restoreCommission = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => (int) $historicalRateChange['json']['data']['revision'],
+        'commission_rate_bps' => 1000,
+        'enabled' => true,
+        'reason' => 'Restore 10 percent after historical-order test',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($restoreCommission['json']['success'] ?? false), 'Commission integration fixture must restore the 10 percent setting.');
     $pdo->prepare('UPDATE business_settings SET max_orders_per_slot = ?, max_advance_booking_days = ? WHERE id = 1')->execute([$originalCapacity, $originalAdvance]);
 
-    // The first customer's cart may have been cleared by the successful race
-    // submission. Recreate the deletion fixture instead of reusing a stale ID.
+    $clearFirstCart = apiRequest('DELETE', '/cart', null, [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    $clearSecondCart = apiRequest('DELETE', '/cart', null, [
+        'X-CSRF-Token: ' . $secondMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $secondCookieFile);
+    apiExpect(($clearFirstCart['json']['success'] ?? false) && ($clearSecondCart['json']['success'] ?? false),
+        'Cart fixtures must be cleared after the concurrent checkout test.');
+
+    // Recreate the deletion fixture instead of reusing a stale cart item ID.
     $deleteCartAdd = apiRequest('POST', '/cart/items', ['product_id' => $productId, 'quantity' => 1], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -940,6 +1147,7 @@ try {
         $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$existingSecondUserId]);
     }
     if ($productId !== null) $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$productId]);
+    if ($secondProductId !== null) $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$secondProductId]);
     if ($createdCategoryId !== null) $pdo->prepare('DELETE FROM categories WHERE id = ?')->execute([$createdCategoryId]);
 
     if ($registrationRateLimitIdentifiers !== []) {

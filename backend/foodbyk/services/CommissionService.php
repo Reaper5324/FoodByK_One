@@ -35,28 +35,6 @@ class CommissionService {
         return $sign . intdiv($absolute, 100) . '.' . str_pad((string) ($absolute % 100), 2, '0', STR_PAD_LEFT);
     }
 
-    public static function calculateRateBps(
-        int $referenceBaseSubtotalCents,
-        int $payfastPercentBps,
-        int $payfastFixedFeeCents,
-        int $whatsappPerOrderCents
-    ): int {
-        if ($referenceBaseSubtotalCents <= 0 || $payfastPercentBps < 0 || $payfastPercentBps >= 10000
-            || $payfastFixedFeeCents < 0 || $whatsappPerOrderCents < 0) {
-            throw new InvalidArgumentException('Commission assumptions are outside their supported range.');
-        }
-
-        $denominator = $referenceBaseSubtotalCents * (10000 - $payfastPercentBps);
-        $difference = ($payfastFixedFeeCents + $whatsappPerOrderCents) * 10000
-            + ($referenceBaseSubtotalCents * $payfastPercentBps);
-        $numerator = $difference * 10000;
-        $rateBps = intdiv($numerator + $denominator - 1, $denominator);
-        if ($rateBps >= 10000) {
-            throw new InvalidArgumentException('The calculated commission rate exceeds the supported range.');
-        }
-        return $rateBps;
-    }
-
     public static function calculateSellingPriceCents(int $basePriceCents, int $commissionRateBps): int {
         if ($basePriceCents < 0 || $commissionRateBps < 0 || $commissionRateBps >= 10000) {
             throw new InvalidArgumentException('Base price or commission rate is outside its supported range.');
@@ -97,6 +75,7 @@ class CommissionService {
         $configuration = $this->currentConfiguration();
         $data = $this->configurationData($configuration);
         $data['commission_rate_percent'] = number_format($configuration->commission_rate_bps / 100, 2, '.', '');
+        $data['enabled'] = $configuration->status === 'active';
         $data['payfast_percent'] = number_format($configuration->payfast_percent_bps / 100, 2, '.', '');
         $data['proposed_price_examples'] = array_map(
             static fn(int $baseCents): array => [
@@ -129,6 +108,67 @@ class CommissionService {
         return $this->success($data);
     }
 
+    public function adminFinancials(): array {
+        $db = Database::getConnection();
+        $summary = $db->query(
+            "SELECT COUNT(*) AS paid_orders,
+                    COALESCE(SUM(o.base_subtotal), 0) AS restaurant_base_value,
+                    COALESCE(SUM(o.commission_gross_amount), 0) AS commission_gross,
+                    COALESCE(SUM(GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
+                        - (o.loyalty_points_redeemed - o.loyalty_points_refunded))), 0) AS customer_order_value,
+                    COALESCE(SUM(p.payfast_fee_reported), 0) AS payfast_fees_reported,
+                    COALESCE(SUM(p.payfast_fee_estimate), 0) AS payfast_fees_estimated,
+                    COALESCE(SUM(o.commission_whatsapp_cost_estimate), 0) AS whatsapp_cost_estimate,
+                    COALESCE(SUM(o.commission_email_cost_estimate), 0) AS email_cost_estimate
+             FROM orders o
+             JOIN payments p ON p.order_id = o.id
+             WHERE p.status = 'success' AND o.commission_status = 'active'"
+        )->fetch();
+
+        $items = $db->query(
+            "SELECT oi.product_id, oi.product_name, oi.commission_rate_bps,
+                    COALESCE(SUM((oi.quantity - oi.free_quantity) * oi.base_unit_price), 0) AS restaurant_base_value,
+                    COALESCE(SUM((oi.quantity - oi.free_quantity) * oi.commission_unit_amount), 0) AS commission_gross
+             FROM order_items oi
+             JOIN orders o ON o.id = oi.order_id
+             JOIN payments p ON p.order_id = o.id
+             WHERE p.status = 'success' AND o.commission_status = 'active'
+               AND oi.base_unit_price IS NOT NULL AND oi.commission_unit_amount IS NOT NULL
+             GROUP BY oi.product_id, oi.product_name, oi.commission_rate_bps
+             ORDER BY commission_gross DESC, oi.product_name ASC
+             LIMIT 100"
+        )->fetchAll();
+
+        $orders = $db->query(
+            "SELECT o.id, o.status, o.created_at, o.commission_rate_bps,
+                    o.base_subtotal, o.commission_gross_amount,
+                    GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
+                        - (o.loyalty_points_redeemed - o.loyalty_points_refunded)) AS customer_order_value,
+                    p.status AS payment_status, p.payfast_fee_reported,
+                    p.payfast_fee_estimate, o.commission_whatsapp_cost_estimate,
+                    o.commission_email_cost_estimate
+             FROM orders o
+             LEFT JOIN payments p ON p.order_id = o.id
+             WHERE o.commission_status = 'active'
+             ORDER BY o.id DESC
+             LIMIT 100"
+        )->fetchAll();
+
+        return $this->success([
+            'paid_orders' => (int) $summary['paid_orders'],
+            'restaurant_base_value' => (string) $summary['restaurant_base_value'],
+            'commission_gross' => (string) $summary['commission_gross'],
+            'customer_order_value' => (string) $summary['customer_order_value'],
+            'payfast_fees_reported' => (string) $summary['payfast_fees_reported'],
+            'payfast_fees_estimated' => (string) $summary['payfast_fees_estimated'],
+            'whatsapp_cost_estimate' => (string) $summary['whatsapp_cost_estimate'],
+            'email_cost_estimate' => (string) $summary['email_cost_estimate'],
+            'commission_by_item' => $items,
+            'recent_orders' => $orders,
+            'profit_note' => 'Commission is gross item-price uplift, not profit. Payment fees and recorded API-cost estimates are reported separately.',
+        ]);
+    }
+
     public function adminHistory(): array {
         $statement = Database::getConnection()->query(
             'SELECT h.revision, h.reason, h.created_at, u.name AS admin_name
@@ -141,39 +181,45 @@ class CommissionService {
     }
 
     public function updateConfiguration(array $input, int $adminUserId): array {
-        if (array_key_exists('status', $input) && $input['status'] !== 'draft') {
-            return $this->failure('Commission activation is blocked until settlement, discount/refund allocation, and tax decisions are confirmed.');
-        }
-
         $expectedRevision = filter_var($input['expected_revision'] ?? null, FILTER_VALIDATE_INT);
         if ($expectedRevision === false || $expectedRevision < 1) {
             return $this->failure('A valid expected commission revision is required.');
         }
 
-        $referenceCents = self::moneyToCents($input['reference_base_subtotal'] ?? null);
-        $fixedFeeCents = self::moneyToCents($input['payfast_fixed_fee'] ?? null);
-        $whatsappCents = self::moneyToCents($input['whatsapp_per_order'] ?? null);
-        $payfastPercentBps = filter_var($input['payfast_percent_bps'] ?? null, FILTER_VALIDATE_INT);
-        if ($referenceCents === null || $referenceCents <= 0
-            || $fixedFeeCents === null || $whatsappCents === null
-            || $payfastPercentBps === false || $payfastPercentBps < 0 || $payfastPercentBps >= 10000) {
-            return $this->failure('Enter a positive reference subtotal and valid non-negative payment-cost assumptions.');
+        $rateBps = filter_var($input['commission_rate_bps'] ?? null, FILTER_VALIDATE_INT);
+        $enabled = filter_var($input['enabled'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if ($rateBps === false || $rateBps < 0 || $rateBps >= 10000 || $enabled === null) {
+            return $this->failure('Enter a commission percentage below 100% and choose whether commission is enabled.');
+        }
+
+        $referenceCents = array_key_exists('reference_base_subtotal', $input)
+            ? self::moneyToCents($input['reference_base_subtotal'])
+            : null;
+        $fixedFeeCents = array_key_exists('payfast_fixed_fee', $input)
+            ? self::moneyToCents($input['payfast_fixed_fee'])
+            : null;
+        $whatsappCents = array_key_exists('whatsapp_per_order', $input)
+            ? self::moneyToCents($input['whatsapp_per_order'])
+            : null;
+        $emailCents = array_key_exists('email_cost', $input)
+            ? self::moneyToCents($input['email_cost'])
+            : null;
+        $payfastPercentBps = array_key_exists('payfast_percent_bps', $input)
+            ? filter_var($input['payfast_percent_bps'], FILTER_VALIDATE_INT)
+            : null;
+        if (($referenceCents !== null && $referenceCents <= 0)
+            || (array_key_exists('reference_base_subtotal', $input) && $referenceCents === null)
+            || (array_key_exists('payfast_fixed_fee', $input) && $fixedFeeCents === null)
+            || (array_key_exists('whatsapp_per_order', $input) && $whatsappCents === null)
+            || (array_key_exists('email_cost', $input) && $emailCents === null)
+            || ($payfastPercentBps !== null
+                && ($payfastPercentBps === false || $payfastPercentBps < 0 || $payfastPercentBps >= 10000))) {
+            return $this->failure('Enter valid non-negative payment-cost assumptions and a positive reference subtotal.');
         }
 
         $reason = $input['reason'] ?? null;
         if (!is_string($reason) || trim($reason) === '' || strlen(trim($reason)) > 500) {
             return $this->failure('A reason of 1 to 500 characters is required for the configuration history.');
-        }
-
-        try {
-            $rateBps = self::calculateRateBps(
-                $referenceCents,
-                $payfastPercentBps,
-                $fixedFeeCents,
-                $whatsappCents
-            );
-        } catch (InvalidArgumentException $error) {
-            return $this->failure($error->getMessage());
         }
 
         $db = Database::getConnection();
@@ -192,19 +238,23 @@ class CommissionService {
             $before = $this->configurationData($current);
             $nextRevision = $current->revision + 1;
             $update = $db->prepare(
-                "UPDATE commission_configurations
-                 SET revision = ?, status = 'draft', commission_rate_bps = ?, reference_base_subtotal = ?,
-                     payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?,
-                     source_label = 'launch_assumption', updated_by = ?
-                 WHERE id = 1"
+                'UPDATE commission_configurations
+                 SET revision = ?, status = ?, commission_rate_bps = ?, reference_base_subtotal = ?,
+                     payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?, email_cost = ?,
+                     source_label = ?, source_notes = ?, updated_by = ?
+                 WHERE id = 1'
             );
             $update->execute([
                 $nextRevision,
+                $enabled ? 'active' : 'draft',
                 $rateBps,
-                self::formatCents($referenceCents),
-                $payfastPercentBps,
-                self::formatCents($fixedFeeCents),
-                self::formatCents($whatsappCents),
+                self::formatCents($referenceCents ?? $current->reference_base_subtotal_cents),
+                $payfastPercentBps ?? $current->payfast_percent_bps,
+                self::formatCents($fixedFeeCents ?? $current->payfast_fixed_fee_cents),
+                self::formatCents($whatsappCents ?? $current->whatsapp_per_order_cents),
+                self::formatCents($emailCents ?? $current->email_cost_cents),
+                'admin_configured',
+                'Commission percentage set directly by an administrator; operational costs are tracked separately.',
                 $adminUserId > 0 ? $adminUserId : null,
             ]);
 

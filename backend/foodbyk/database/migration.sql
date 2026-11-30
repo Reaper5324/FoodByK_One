@@ -88,7 +88,7 @@ INSERT INTO commission_configurations (
 ) VALUES (
     1, 1, 'draft', 653, 97.00, 320, 2.00, 1.02, 0.00,
     'launch_assumption',
-    'Owner-provided launch assumptions; not verified merchant settlement costs. Draft until settlement, discount/refund allocation, and tax decisions are confirmed.'
+    'Initial example rate from launch assumptions. Disabled by default; an administrator must configure and enable the approved percentage.'
 );
 
 CREATE TABLE commission_configuration_history (
@@ -280,6 +280,7 @@ CREATE TABLE orders (
     base_subtotal           DECIMAL(10,2) DEFAULT NULL,
     commission_gross_amount DECIMAL(10,2) DEFAULT NULL,
     commission_whatsapp_cost_estimate DECIMAL(10,2) DEFAULT NULL,
+    commission_email_cost_estimate DECIMAL(10,2) DEFAULT NULL,
     commission_payfast_percent_bps INT UNSIGNED DEFAULT NULL,
     commission_payfast_fixed_fee_cents INT UNSIGNED DEFAULT NULL,
     commission_source       VARCHAR(40) DEFAULT NULL,

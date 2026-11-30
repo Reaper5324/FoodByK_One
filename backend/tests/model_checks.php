@@ -42,12 +42,16 @@ foreach (['-0.01', '1.001', '1e3', '100000.01', 'free'] as $invalidAmount) {
 expect(InputValidator::nonNegativeMoney(1.005) === null, 'Floating currency values with more than two decimal places must be rejected.');
 expect(CommissionService::moneyToCents('97.00') === 9700, 'Commission inputs must convert decimal currency to integer cents.');
 expect(CommissionService::moneyToCents('1.001') === null, 'Commission inputs must reject fractional cents.');
-expect(CommissionService::calculateRateBps(9700, 320, 200, 102) === 653,
-    'The approved launch assumptions and R97 reference basket must derive a 653 bps flat rate.');
 foreach ([9700 => 10333, 15000 => 15980, 25000 => 26633] as $baseCents => $sellingCents) {
     expect(CommissionService::calculateSellingPriceCents($baseCents, 653) === $sellingCents,
         'Flat commission prices must use integer cents and half-up rounding.');
 }
+expect(CommissionService::calculateSellingPriceCents(5000, 1000) === 5500,
+    'A 10% commission must turn a R50.00 base price into a R55.00 selling price.');
+expect(CommissionService::calculateSellingPriceCents(5000, 1500) === 5750,
+    'Changing the commission to 15% must recalculate from the unchanged R50.00 base price.');
+expect(CommissionService::calculateSellingPriceCents(5055, 1000) === 5561,
+    'Percentage pricing must round decimal-price calculations half-up to integer cents.');
 foreach ([9700 => 10333, 15000 => 15808, 25000 => 26138] as $baseCents => $totalCents) {
     expect(CommissionService::costRecoveryIllustrationCents($baseCents, 320, 200, 102) === $totalCents,
         'Basket-level cost-recovery illustrations must remain distinct from the flat item markup.');
@@ -59,6 +63,8 @@ expect($pricing->sellingPriceCents(9700, $draftCommission) === 9700,
     'Draft commission settings must not change customer prices.');
 expect($pricing->sellingPriceCents(9700, $activeCommission) === 10333,
     'Active commission settings must calculate customer selling prices from base prices.');
+expect($pricing->sellingPriceCents(5000, $activeCommission) === 5327,
+    'Commission calculations must always use the original base amount rather than a prior selling price.');
 
 $quoteItems = [[
     'cart_item_id' => 7, 'product_id' => 3, 'product_name' => 'Burger', 'quantity' => 2,

@@ -758,10 +758,10 @@ const initializeAdminLive = async () => {
             price.textContent = role === "admin"
                 ? `Base R${Number(product.base_price).toFixed(2)} · Current R${Number(product.selling_price).toFixed(2)}`
                 : `R${Number(product.price).toFixed(2)}`;
-            if (role === "admin" && product.commission_status === "draft"
+            if (role === "admin" && product.commission_status !== "active"
                 && Number(product.proposed_selling_price) !== Number(product.selling_price)) {
                 const proposed = document.createElement("small");
-                proposed.textContent = `Draft proposal: R${Number(product.proposed_selling_price).toFixed(2)} (not applied)`;
+                proposed.textContent = `Commission disabled · enabled price would be R${Number(product.proposed_selling_price).toFixed(2)}`;
                 proposed.className = "menu-price-proposal";
                 price.appendChild(document.createElement("br"));
                 price.appendChild(proposed);
@@ -1493,9 +1493,9 @@ const initializeAdminLive = async () => {
         iconBox.appendChild(icon);
         const titleWrap = document.createElement("div");
         const title = document.createElement("h4");
-        title.textContent = "Commission assumptions";
+        title.textContent = "Menu commission";
         const description = document.createElement("p");
-        description.textContent = "Review and recalculate the draft flat item-price rate from the launch assumptions.";
+        description.textContent = "Set the percentage included in every menu item price. Customer prices, carts, orders and payments use this server-calculated amount.";
         titleWrap.append(title, description);
         header.append(iconBox, titleWrap);
         card.appendChild(header);
@@ -1512,11 +1512,11 @@ const initializeAdminLive = async () => {
         const config = configResult.data;
         const state = document.createElement("p");
         state.className = "commission-state";
-        state.textContent = `Status: ${config.status}. Draft assumptions do not change customer prices until separately activated.`;
+        state.textContent = `Commission is ${config.enabled ? "enabled" : "disabled"} at ${config.commission_rate_percent}%. ${config.enabled ? "The selling price is calculated from each item's saved base price." : "Customers currently see each item's base price."}`;
         card.appendChild(state);
-        const notice = document.createElement("p");
-        notice.textContent = `${config.source_label}: ${config.source_notes}`;
-        card.appendChild(notice);
+        const explanation = document.createElement("p");
+        explanation.textContent = "Example: a R50.00 base price at 10% commission is displayed and charged as R55.00. The commission is not a separate checkout fee. Commission changes recalculate from the original base price, not from the previous selling price.";
+        card.appendChild(explanation);
 
         const form = document.createElement("form");
         form.id = "commissionConfigForm";
@@ -1552,8 +1552,13 @@ const initializeAdminLive = async () => {
         revision.name = "expected_revision";
         revision.value = String(config.revision);
         form.appendChild(revision);
+        addField("commission_rate_percent", "Commission percentage (%)", config.commission_rate_percent, {
+            min: 0,
+            max: 99.99,
+            help: "Applied automatically to existing and newly created menu items. Maximum 99.99%."
+        });
         addField("reference_base_subtotal", "Reference basket subtotal (R)", config.reference_base_subtotal, {
-            help: "Fixed costs are grossed up against this reference basket to derive the one global rate."
+            help: "Used only for the separate cost-recovery illustration below; it does not determine the commission percentage."
         });
         addField("payfast_percent", "PayFast percentage assumption (%)", config.payfast_percent, {
             help: "Launch assumption only; actual fees vary by merchant method and settlement terms."
@@ -1564,22 +1569,47 @@ const initializeAdminLive = async () => {
         addField("whatsapp_per_order", "WhatsApp cost per submitted order (R)", config.whatsapp_per_order, {
             help: "Recorded as a separate estimate per submitted order."
         });
+        addField("email_cost", "Email cost per order (R)", config.email_cost, {
+            help: "Stored as a per-order estimate for operating-cost reporting."
+        });
         addField("reason", "Reason for this configuration change", "", {
             type: "text",
             help: "Required for the admin audit history."
         });
+        const enabledRow = document.createElement("label");
+        enabledRow.className = "row";
+        enabledRow.htmlFor = "commission-enabled";
+        const enabledText = document.createElement("span");
+        enabledText.className = "row-t";
+        const enabledTitle = document.createElement("b");
+        enabledTitle.textContent = "Enable commission pricing";
+        const enabledHelp = document.createElement("small");
+        enabledHelp.textContent = "When disabled, item prices use their saved base prices.";
+        enabledText.append(enabledTitle, enabledHelp);
+        const enabledSwitch = document.createElement("span");
+        enabledSwitch.className = "sw";
+        const enabledInput = document.createElement("input");
+        enabledInput.id = "commission-enabled";
+        enabledInput.name = "enabled";
+        enabledInput.type = "checkbox";
+        enabledInput.checked = Boolean(config.enabled);
+        enabledInput.setAttribute("aria-label", "Enable commission pricing");
+        const switchTrack = document.createElement("i");
+        enabledSwitch.append(enabledInput, switchTrack);
+        enabledRow.append(enabledText, enabledSwitch);
+        form.appendChild(enabledRow);
         const calculated = document.createElement("p");
         calculated.className = "commission-rate";
-        calculated.textContent = `Derived flat rate: ${config.commission_rate_percent}% (${config.commission_rate_bps} bps)`;
+        calculated.textContent = `Configured item-price uplift: ${config.commission_rate_percent}% (${config.commission_rate_bps} basis points)`;
         const save = document.createElement("button");
         save.type = "submit";
         save.className = "ghost";
-        save.textContent = "Save draft assumptions";
+        save.textContent = "Save commission settings";
         form.append(grid, calculated, save);
         card.appendChild(form);
 
         const examplesHeading = document.createElement("h5");
-        examplesHeading.textContent = "Draft flat-price examples";
+        examplesHeading.textContent = "Price examples from the configured percentage";
         card.appendChild(examplesHeading);
         const examples = document.createElement("ul");
         (config.proposed_price_examples || []).forEach((example) => {
@@ -1632,8 +1662,60 @@ const initializeAdminLive = async () => {
             const navIcon = document.createElement("i");
             navIcon.className = "fa-solid fa-percent";
             navIcon.setAttribute("aria-hidden", "true");
-            link.append(navIcon, document.createTextNode("Commission assumptions"));
+            link.append(navIcon, document.createTextNode("Menu commission"));
             nav.appendChild(link);
+        }
+
+        const financialsHeading = document.createElement("h5");
+        financialsHeading.textContent = "Commission and operating-cost records";
+        card.appendChild(financialsHeading);
+        const financialsResult = await apiGet("/admin/commission/financials");
+        if (!financialsResult?.success) {
+            const error = document.createElement("p");
+            error.setAttribute("role", "alert");
+            error.textContent = financialsResult?.error || "Commission financial records could not be loaded.";
+            card.appendChild(error);
+        } else {
+            const financials = financialsResult.data;
+            const money = (value) => `R${Number(value || 0).toFixed(2)}`;
+            const summary = document.createElement("p");
+            summary.textContent = `${financials.paid_orders} paid orders · Customer order value ${money(financials.customer_order_value)} · Restaurant base-price value ${money(financials.restaurant_base_value)} · Gross item commission before discounts ${money(financials.commission_gross)}`;
+            card.appendChild(summary);
+            const costs = document.createElement("p");
+            costs.textContent = `PayFast fees reported: ${money(financials.payfast_fees_reported)} · Fee estimates: ${money(financials.payfast_fees_estimated)} · WhatsApp cost estimate: ${money(financials.whatsapp_cost_estimate)} · Email cost estimate: ${money(financials.email_cost_estimate)}`;
+            card.append(costs, document.createTextNode(financials.profit_note || ""));
+            const byItemHeading = document.createElement("h6");
+            byItemHeading.textContent = "Paid-order commission by menu item";
+            card.appendChild(byItemHeading);
+            const itemList = document.createElement("ul");
+            (financials.commission_by_item || []).forEach((entry) => {
+                const item = document.createElement("li");
+                item.textContent = `${entry.product_name} · ${Number(entry.commission_rate_bps) / 100}% · base ${money(entry.restaurant_base_value)} · gross commission before discounts ${money(entry.commission_gross)}`;
+                itemList.appendChild(item);
+            });
+            if (!itemList.childElementCount) {
+                const empty = document.createElement("li");
+                empty.textContent = "No paid commission orders have been recorded.";
+                itemList.appendChild(empty);
+            }
+            card.appendChild(itemList);
+            const orderHeading = document.createElement("h6");
+            orderHeading.textContent = "Commission snapshots by order";
+            card.appendChild(orderHeading);
+            const orderList = document.createElement("ul");
+            (financials.recent_orders || []).forEach((entry) => {
+                const item = document.createElement("li");
+                const rate = Number(entry.commission_rate_bps || 0) / 100;
+                const payfastCost = entry.payfast_fee_reported ?? entry.payfast_fee_estimate;
+                item.textContent = `Order #${entry.id} · ${entry.payment_status || "unpaid"} · ${rate}% · base ${money(entry.base_subtotal)} · gross item commission before discounts ${money(entry.commission_gross_amount)} · customer total ${money(entry.customer_order_value)} · PayFast cost ${money(payfastCost)} · WhatsApp ${money(entry.commission_whatsapp_cost_estimate)} · Email ${money(entry.commission_email_cost_estimate)}`;
+                orderList.appendChild(item);
+            });
+            if (!orderList.childElementCount) {
+                const empty = document.createElement("li");
+                empty.textContent = "No commission-bearing orders have been recorded.";
+                orderList.appendChild(empty);
+            }
+            card.appendChild(orderList);
         }
         return true;
     };
@@ -2291,16 +2373,23 @@ const initializeAdminLive = async () => {
             return;
         } else if (form.id === "commissionConfigForm") {
             event.preventDefault(); event.stopImmediatePropagation();
-            const percent = Number(form.elements.namedItem("payfast_percent").value);
+            const percent = Number(form.elements.namedItem("commission_rate_percent").value);
             if (!Number.isFinite(percent) || percent < 0 || percent >= 100) {
-                return alert("Enter a PayFast percentage between 0 and 100.");
+                return alert("Enter a commission percentage from 0 up to (but not including) 100.");
+            }
+            const payfastPercent = Number(form.elements.namedItem("payfast_percent").value);
+            if (!Number.isFinite(payfastPercent) || payfastPercent < 0 || payfastPercent >= 100) {
+                return alert("Enter a PayFast percentage assumption between 0 and 100.");
             }
             const body = {
                 expected_revision: Number(form.elements.namedItem("expected_revision").value),
+                commission_rate_bps: Math.round(percent * 100),
+                enabled: form.elements.namedItem("enabled").checked,
                 reference_base_subtotal: form.elements.namedItem("reference_base_subtotal").value,
-                payfast_percent_bps: Math.round(percent * 100),
+                payfast_percent_bps: Math.round(payfastPercent * 100),
                 payfast_fixed_fee: form.elements.namedItem("payfast_fixed_fee").value,
                 whatsapp_per_order: form.elements.namedItem("whatsapp_per_order").value,
+                email_cost: form.elements.namedItem("email_cost").value,
                 reason: form.elements.namedItem("reason").value.trim()
             };
             result = await apiPut("/admin/commission/config", body);

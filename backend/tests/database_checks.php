@@ -65,7 +65,7 @@ try {
         && $commissionConfig['source_label'] === 'launch_assumption',
         'Migration must seed the approved commission assumptions as an inactive draft.');
     foreach ([
-        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount'],
+        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount', 'commission_email_cost_estimate'],
         'order_items' => ['base_unit_price', 'commission_unit_amount', 'commission_rate_bps'],
         'payments' => ['payfast_fee_reported', 'payfast_net_reported', 'payfast_fee_estimate', 'payfast_fee_source'],
     ] as $table => $columns) {

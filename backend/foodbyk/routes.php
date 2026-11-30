@@ -100,6 +100,7 @@ $router->get('/staff/orders/{id}', [OrderController::class, 'staffShow'], $staff
     $router->get('/admin/settings', [AdminController::class, 'settings'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->get('/admin/commission/config', [CommissionController::class, 'configuration'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->get('/admin/commission/history', [CommissionController::class, 'history'], [new AuthMiddleware(), RoleMiddleware::admin()]);
+    $router->get('/admin/commission/financials', [CommissionController::class, 'financials'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->get('/admin/customers', [AdminController::class, 'customers'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->put('/admin/customers/{id}', [AdminController::class, 'updateCustomer'], [new AuthMiddleware(), RoleMiddleware::admin(), new CsrfMiddleware()]);
     $router->post('/admin/staff', [AdminController::class, 'addStaff'], $admin);

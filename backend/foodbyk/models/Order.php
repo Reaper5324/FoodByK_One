@@ -9,6 +9,7 @@ private ?int $commissionRateBpsSnapshot = null;
 private ?int $baseSubtotalCentsSnapshot = null;
 private ?int $commissionGrossCentsSnapshot = null;
 private ?int $whatsappCostCentsSnapshot = null;
+private ?int $emailCostCentsSnapshot = null;
 private ?int $payfastPercentBpsSnapshot = null;
 private ?int $payfastFixedFeeCentsSnapshot = null;
 private ?string $commissionSourceSnapshot = null;
@@ -78,7 +79,8 @@ public function setCommissionSnapshot(
     int $whatsappCostCents,
     int $payfastPercentBps,
     int $payfastFixedFeeCents,
-    string $source
+    string $source,
+    int $emailCostCents = 0
 ): void {
     $this->commissionConfigRevisionSnapshot = $configRevision;
     $this->commissionStatusSnapshot = $status;
@@ -86,6 +88,7 @@ public function setCommissionSnapshot(
     $this->baseSubtotalCentsSnapshot = $baseSubtotalCents;
     $this->commissionGrossCentsSnapshot = $commissionGrossCents;
     $this->whatsappCostCentsSnapshot = $whatsappCostCents;
+    $this->emailCostCentsSnapshot = $emailCostCents;
     $this->payfastPercentBpsSnapshot = $payfastPercentBps;
     $this->payfastFixedFeeCentsSnapshot = $payfastFixedFeeCents;
     $this->commissionSourceSnapshot = $source;
@@ -221,6 +224,7 @@ protected function toArray(): array {
         'base_subtotal'            => $this->baseSubtotalCentsSnapshot === null ? null : CommissionService::formatCents($this->baseSubtotalCentsSnapshot),
         'commission_gross_amount'  => $this->commissionGrossCentsSnapshot === null ? null : CommissionService::formatCents($this->commissionGrossCentsSnapshot),
         'commission_whatsapp_cost_estimate' => $this->whatsappCostCentsSnapshot === null ? null : CommissionService::formatCents($this->whatsappCostCentsSnapshot),
+        'commission_email_cost_estimate' => $this->emailCostCentsSnapshot === null ? null : CommissionService::formatCents($this->emailCostCentsSnapshot),
         'commission_payfast_percent_bps' => $this->payfastPercentBpsSnapshot,
         'commission_payfast_fixed_fee_cents' => $this->payfastFixedFeeCentsSnapshot,
         'commission_source'        => $this->commissionSourceSnapshot,
@@ -255,6 +259,7 @@ protected static function fromRow(array $row): static {
     $o->baseSubtotalCentsSnapshot = isset($row['base_subtotal']) ? CommissionService::moneyToCents($row['base_subtotal']) : null;
     $o->commissionGrossCentsSnapshot = isset($row['commission_gross_amount']) ? CommissionService::moneyToCents($row['commission_gross_amount']) : null;
     $o->whatsappCostCentsSnapshot = isset($row['commission_whatsapp_cost_estimate']) ? CommissionService::moneyToCents($row['commission_whatsapp_cost_estimate']) : null;
+    $o->emailCostCentsSnapshot = isset($row['commission_email_cost_estimate']) ? CommissionService::moneyToCents($row['commission_email_cost_estimate']) : null;
     $o->payfastPercentBpsSnapshot = isset($row['commission_payfast_percent_bps']) ? (int) $row['commission_payfast_percent_bps'] : null;
     $o->payfastFixedFeeCentsSnapshot = isset($row['commission_payfast_fixed_fee_cents']) ? (int) $row['commission_payfast_fixed_fee_cents'] : null;
     $o->commissionSourceSnapshot = isset($row['commission_source']) ? (string) $row['commission_source'] : null;

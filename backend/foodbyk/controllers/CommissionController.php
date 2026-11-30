@@ -10,6 +10,10 @@ class CommissionController extends Controller {
         return $this->respond((new CommissionService())->adminHistory());
     }
 
+    public function financials(Request $request): Response {
+        return $this->respond((new CommissionService())->adminFinancials());
+    }
+
     public function updateConfiguration(Request $request): Response {
         return $this->respond((new CommissionService())->updateConfiguration(
             $request->body,

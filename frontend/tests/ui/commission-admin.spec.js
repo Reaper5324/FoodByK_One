@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 
-test('admin reviews and saves draft commission assumptions using backend-derived examples', async ({ page }) => {
+test('admin configures an enabled menu commission using backend-derived price examples', async ({ page }) => {
   const corsHeaders = {
     'Access-Control-Allow-Origin': 'http://127.0.0.1:4173',
     'Access-Control-Allow-Credentials': 'true',
@@ -29,6 +29,7 @@ test('admin reviews and saves draft commission assumptions using backend-derived
   let configuration = {
     revision: 1,
     status: 'draft',
+    enabled: false,
     commission_rate_bps: 653,
     commission_rate_percent: '6.53',
     reference_base_subtotal: '97.00',
@@ -90,7 +91,14 @@ test('admin reviews and saves draft commission assumptions using backend-derived
     }
     if (route.request().method() === 'PUT') {
       submittedConfiguration = route.request().postDataJSON();
-      configuration = { ...configuration, revision: configuration.revision + 1 };
+      configuration = {
+        ...configuration,
+        revision: configuration.revision + 1,
+        enabled: submittedConfiguration.enabled,
+        status: submittedConfiguration.enabled ? 'active' : 'draft',
+        commission_rate_bps: submittedConfiguration.commission_rate_bps,
+        commission_rate_percent: (submittedConfiguration.commission_rate_bps / 100).toFixed(2),
+      };
     }
     await route.fulfill({
       headers: corsHeaders,
@@ -105,18 +113,42 @@ test('admin reviews and saves draft commission assumptions using backend-derived
       contentType: 'application/json',
       body: JSON.stringify({ success: true, data: [] }),
     }));
+  await page.route(/\/admin\/commission\/financials$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill({
+     headers: corsHeaders,
+     contentType: 'application/json',
+     body: JSON.stringify({ success: true, data: {
+       paid_orders: 0,
+       restaurant_base_value: '0.00',
+       commission_gross: '0.00',
+       customer_order_value: '0.00',
+       payfast_fees_reported: '0.00',
+       payfast_fees_estimated: '0.00',
+       whatsapp_cost_estimate: '0.00',
+       email_cost_estimate: '0.00',
+       commission_by_item: [],
+       recent_orders: [],
+       profit_note: 'Gross commission is not profit.',
+     } }),
+    }));
 
   await page.goto('/admin/settings.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#settings-commission')).toBeVisible();
-  await expect(page.locator('#settings-commission')).toContainText('Status: draft');
+  await expect(page.locator('#settings-commission')).toContainText('Commission is disabled');
   await expect(page.locator('#settings-commission')).toContainText('not verified');
   await expect(page.locator('#settings-commission')).toContainText('Base R150.00 → proposed R159.80');
   await expect(page.locator('#settings-commission')).toContainText('Basket R150.00 → illustrative total R158.08');
-  await expect(page.locator('#commission-payfast_percent')).toHaveValue('3.20');
+  await expect(page.locator('#commission-commission_rate_percent')).toHaveValue('6.53');
 
+  await page.locator('#commission-commission_rate_percent').fill('10');
+  await page.locator('#commission-enabled').check();
   await page.locator('#commission-reason').fill('Reconfirm launch estimates');
   await page.locator('#commissionConfigForm button[type="submit"]').click();
-  await expect.poll(() => submittedConfiguration?.payfast_percent_bps).toBe(320);
+  await expect.poll(() => submittedConfiguration?.commission_rate_bps).toBe(1000);
+  expect(submittedConfiguration.enabled).toBe(true);
+  expect(submittedConfiguration.payfast_percent_bps).toBe(320);
+  expect(submittedConfiguration.email_cost).toBe('0.00');
   expect(submittedConfiguration.expected_revision).toBe(1);
   expect(submittedConfiguration.reason).toBe('Reconfirm launch estimates');
 });
@@ -134,9 +166,9 @@ test('admin menu editor writes the base price and displays backend selling-price
     name: 'Test kota',
     description: 'Test menu item',
     base_price: 97,
-    selling_price: 97,
-    proposed_selling_price: 103.33,
-    commission_status: 'draft',
+    selling_price: 106.7,
+    proposed_selling_price: 106.7,
+    commission_status: 'active',
     price: 97,
     is_available: true,
     status: 'active',
@@ -171,9 +203,9 @@ test('admin menu editor writes the base price and displays backend selling-price
       product = {
         ...product,
         base_price: submittedProduct.base_price,
-        selling_price: submittedProduct.base_price,
+        selling_price: submittedProduct.base_price * 1.1,
         price: submittedProduct.base_price,
-        proposed_selling_price: 106.53,
+        proposed_selling_price: submittedProduct.base_price * 1.1,
       };
     }
     const data = path === '/auth/me'
@@ -193,8 +225,7 @@ test('admin menu editor writes the base price and displays backend selling-price
   await page.goto('/admin/menu-items.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#adminLoadingState')).toHaveCount(0);
   const productCard = page.locator('#menuGrid .menu-card');
-  await expect(productCard).toContainText('Base R97.00 · Current R97.00');
-  await expect(productCard).toContainText('Draft proposal: R103.33 (not applied)');
+  await expect(productCard).toContainText('Base R97.00 · Current R106.70');
   await page.getByRole('button', { name: 'Edit' }).click();
   await expect(page.locator('#itemPrice')).toHaveValue('97');
   await page.locator('#itemPrice').fill('100');
