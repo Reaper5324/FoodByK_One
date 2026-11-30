@@ -162,20 +162,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (!result?.success || !Array.isArray(result.data)) {
             throw new Error(result?.error || "We couldn’t load the current offers.");
         }
+        const currentPromotions = result.data.filter((promotion) => promotion.discount_type !== "free_delivery");
+        list.replaceChildren();
+        list.setAttribute("aria-busy", "false");
+        if (currentPromotions.length === 0) {
+            setMessage("There are no current menu-item offers right now. Check back soon or browse the menu.");
+            return;
+        }
+
         const productsResult = await apiGet("/products").catch(() => null);
         const productsById = new Map(
             productsResult?.success && Array.isArray(productsResult.data)
                 ? productsResult.data.map((product) => [Number(product.id), product])
                 : []
         );
-        list.replaceChildren();
-        list.setAttribute("aria-busy", "false");
-        if (result.data.length === 0) {
-            setMessage("There are no active promotions right now. Check back soon or browse the menu.");
-            return;
-        }
-        result.data.filter((promotion) => promotion.discount_type !== "free_delivery")
-            .forEach((promotion) => list.appendChild(createCard(promotion, productsById)));
+        currentPromotions.forEach((promotion) => list.appendChild(createCard(promotion, productsById)));
         setMessage("");
     } catch (error) {
         list.setAttribute("aria-busy", "false");

@@ -522,30 +522,6 @@
       background: #2ea05a;
     }
 
-    /* ---------- delivery addresses ---------- */
-    body.account-page-shell .account-address-list { display: flex; flex-direction: column; gap: 0.9rem; margin-bottom: 1.2rem; }
-
-    body.account-page-shell .account-address-list > * {
-      padding: 1.1rem 1.3rem 1.1rem 1.5rem;
-      color: var(--ink);
-      background: var(--tile);
-      border: 1px solid var(--line);
-      border-left: 4px solid var(--red);
-      border-radius: 0;
-    }
-
-    body.account-page-shell .account-address-list button {
-      height: 38px;
-      padding: 0 1rem;
-      font-size: 0.7rem;
-      color: var(--ink);
-      background: #fff;
-      border: 1px solid var(--ink);
-    }
-
-    body.account-page-shell .account-address-list button:hover { color: #fff; background: var(--ink); }
-    body.account-page-shell .account-address-form { padding-top: 0.4rem; border-top: 1px solid var(--line); }
-
     /* ---------- policy review card ---------- */
     body.account-page-shell .policy-review-card { border-top-color: var(--red); }
 
@@ -718,11 +694,6 @@
         Account details
       </a>
 
-      <a href="#sec-addresses">
-        <span class="chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 0 0-14 0c0 5.4 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span>
-        Delivery addresses
-      </a>
-
       <a href="#sec-password">
         <span class="chip"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>
         Password
@@ -805,28 +776,6 @@
       </section>
 
 
-      <!-- DELIVERY ADDRESSES -->
-      <section class="account-card" id="sec-addresses" aria-labelledby="deliveryAddressesHeading">
-        <h2 id="deliveryAddressesHeading">
-          <span class="chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 0 0-14 0c0 5.4 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span>
-          Delivery addresses
-        </h2>
-        <p class="account-address-intro">Enter each part separately so we can save and check your delivery address correctly. Choose a default for faster ordering.</p>
-        <div id="addressMessage" class="account-message" role="status" aria-live="polite" hidden></div>
-        <div id="deliveryAddressList" class="account-address-list" aria-live="polite" aria-busy="true"></div>
-        <form id="deliveryAddressForm" class="account-edit-form account-address-form">
-          <h3 id="addressFormHeading">Add a delivery address</h3>
-          <input type="hidden" id="deliveryAddressId" value="">
-          <div class="form-group"><label for="deliveryStreet">Street address, building, and unit</label><input id="deliveryStreet" type="text" maxlength="255" autocomplete="street-address" required></div>
-          <div class="form-group"><label for="deliveryCity">Suburb / town / city</label><input id="deliveryCity" type="text" maxlength="100" autocomplete="address-level2" required></div>
-          <div class="form-group"><label for="deliveryProvince">Province</label><input id="deliveryProvince" type="text" maxlength="100" autocomplete="address-level1" required></div>
-          <div class="form-group"><label for="deliveryPostalCode">Postal code (optional)</label><input id="deliveryPostalCode" type="text" maxlength="20" autocomplete="postal-code"></div>
-          <label class="account-default-option"><input type="checkbox" id="deliveryAddressDefault"> Set as my default address</label>
-          <div class="account-actions"><button id="saveAddressButton" type="submit" class="btn btn-primary">Save address</button><button id="cancelAddressEdit" type="button" class="btn btn-secondary" hidden>Cancel edit</button></div>
-        </form>
-      </section>
-
-
       <!-- CHANGE PASSWORD -->
       <section class="account-card" id="sec-password">
 
@@ -867,7 +816,7 @@
           <span class="chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></span>
           Delete my account
         </h2>
-        <p>Deletion removes your profile, saved addresses, cart and reusable payment token. Order and payment records that must be retained for business or legal purposes are kept with your identity details removed. Active orders must be resolved first.</p>
+        <p>Deletion removes your profile, cart, reusable payment token and saved addresses not linked to orders. Address details linked to past orders are scrubbed; order and payment records that must be retained for business or legal purposes are kept with identifying details removed. Active orders must be resolved first.</p>
         <div id="deleteAccountMessage" role="status" aria-live="polite" hidden></div>
         <form id="deleteAccountForm">
           <label for="deleteAccountPassword">Confirm your password</label>

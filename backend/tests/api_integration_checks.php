@@ -108,6 +108,8 @@ $productId = null;
 $createdCategoryId = null;
 $adminUserId = null;
 $originalAdminEmail2fa = null;
+$originalDeliveryEnabled = null;
+$legacyFreeDeliveryPromotionId = null;
 $originalCapacity = null;
 $originalAdvance = null;
 $registrationRateLimitIdentifiers = [];
@@ -210,6 +212,7 @@ try {
     apiExpect($login['status'] === 200 && ($login['json']['success'] ?? false), 'Verified customer login must succeed.');
 
     $originalAdminEmail2fa = (int) $pdo->query('SELECT admin_email_2fa_enabled FROM business_settings WHERE id = 1')->fetchColumn();
+    $originalDeliveryEnabled = (int) $pdo->query('SELECT delivery_enabled FROM business_settings WHERE id = 1')->fetchColumn();
     $adminRoleId = (int) $pdo->query("SELECT id FROM roles WHERE role_name = 'admin'")->fetchColumn();
     $insertAdmin = $pdo->prepare('INSERT INTO users (name, email, password_hash, role_id) VALUES (?, ?, ?, ?)');
     $insertAdmin->execute(['Integration Admin', $adminEmail, password_hash($password, PASSWORD_DEFAULT), $adminRoleId]);
@@ -228,18 +231,55 @@ try {
     apiExpect($replayedAdminCode['status'] === 401, 'A successful admin login code must be single-use.');
     $adminMe = apiRequest('GET', '/auth/me', null, [], $adminCookieFile);
     apiExpect(($adminMe['json']['data']['role'] ?? null) === 'admin' && isset($adminMe['headers']['x-csrf-token']), 'Verified admin login must establish the normal authenticated, CSRF-protected session.');
-    $enableAdminEmail2fa = apiRequest('PUT', '/admin/settings', ['admin_email_2fa_enabled' => true], [
+    $enableAdminEmail2fa = apiRequest('PUT', '/admin/settings', ['admin_email_2fa_enabled' => true, 'delivery_enabled' => true], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
     ], $adminCookieFile);
     apiExpect(($enableAdminEmail2fa['json']['success'] ?? false)
         && (bool) ($enableAdminEmail2fa['json']['data']['admin_email_2fa_enabled'] ?? false), 'An administrator must be able to enable the email-code login setting.');
+    apiExpect(!((bool) ($enableAdminEmail2fa['json']['data']['delivery_enabled'] ?? true))
+        && (int) $pdo->query('SELECT delivery_enabled FROM business_settings WHERE id = 1')->fetchColumn() === 0,
+        'Admin settings must not re-enable delivery through a direct API field.');
     $disableAdminEmail2fa = apiRequest('PUT', '/admin/settings', ['admin_email_2fa_enabled' => false], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
     ], $adminCookieFile);
     apiExpect(($disableAdminEmail2fa['json']['success'] ?? false)
         && !((bool) ($disableAdminEmail2fa['json']['data']['admin_email_2fa_enabled'] ?? true)), 'An administrator must be able to disable the email-code login setting.');
+
+    $freeDeliveryCode = 'LEGACY-' . strtoupper(bin2hex(random_bytes(4)));
+    $blockedFreeDeliveryCreate = apiRequest('POST', '/admin/promotions', [
+        'code' => $freeDeliveryCode,
+        'discount_type' => 'free_delivery',
+        'discount_value' => 0,
+        'is_active' => true,
+    ], [
+        'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $adminCookieFile);
+    $createdFreeDeliveryCheck = $pdo->prepare('SELECT COUNT(*) FROM promotions WHERE code = ?');
+    $createdFreeDeliveryCheck->execute([$freeDeliveryCode]);
+    apiExpect(($blockedFreeDeliveryCreate['json']['success'] ?? true) === false
+        && (int) $createdFreeDeliveryCheck->fetchColumn() === 0,
+        'Collection-only mode must reject new free-delivery promotions.');
+
+    $insertLegacyFreeDelivery = $pdo->prepare('INSERT INTO promotions (code, discount_type, discount_value, is_active) VALUES (?, ?, ?, 1)');
+    $insertLegacyFreeDelivery->execute([$freeDeliveryCode, 'free_delivery', 0.00]);
+    $legacyFreeDeliveryPromotionId = (int) $pdo->lastInsertId();
+    $blockedFreeDeliveryUpdate = apiRequest('PUT', '/admin/promotions/' . $legacyFreeDeliveryPromotionId, [
+        'is_active' => true,
+    ], [
+        'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $adminCookieFile);
+    apiExpect(($blockedFreeDeliveryUpdate['json']['success'] ?? true) === false,
+        'A legacy free-delivery promotion must not be managed or reactivated through admin updates.');
+    $adminPromotionList = apiRequest('GET', '/admin/promotions', null, ['Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(!in_array($freeDeliveryCode, array_column($adminPromotionList['json']['data'] ?? [], 'code'), true),
+        'Legacy free-delivery promotions must stay out of the collection-only admin promotion list.');
+    $publicPromotionList = apiRequest('GET', '/promotions/active');
+    apiExpect(!in_array($freeDeliveryCode, array_column($publicPromotionList['json']['data'] ?? [], 'code'), true),
+        'Legacy free-delivery promotions must stay out of the active customer promotion list.');
 
     // Every cookie the API sets, except a JS-readable CSRF cookie (if any), is
     // treated as an authentication cookie and must be HttpOnly with SameSite.
@@ -314,6 +354,13 @@ try {
     $cartViewAfterAdd = apiRequest('GET', '/cart', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect((float) ($cartViewAfterAdd['json']['data']['items'][0]['unit_price'] ?? -1) === $testProductPrice,
         'Client-supplied cart prices and ownership fields must not affect the server result.');
+    $legacyFreeDeliveryValidation = apiRequest('POST', '/promotions/validate-cart', ['code' => $freeDeliveryCode], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($legacyFreeDeliveryValidation['json']['success'] ?? true) === false
+        && str_contains((string) ($legacyFreeDeliveryValidation['json']['error'] ?? ''), 'Free delivery promotions are no longer available'),
+        'A legacy active free-delivery promotion must not be applied to a collection order.');
 
     $maxItemQuantity = (int) $pdo->query('SELECT max_item_quantity FROM business_settings WHERE id = 1')->fetchColumn();
     apiExpect($maxItemQuantity > 0, 'Business settings must contain a positive per-item cart limit.');
@@ -359,6 +406,58 @@ try {
     $primaryUserIdQuery = $pdo->prepare('SELECT id FROM users WHERE email = ?');
     $primaryUserIdQuery->execute([$email]);
     $primaryUserId = (int) $primaryUserIdQuery->fetchColumn();
+    $pdo->exec('UPDATE business_settings SET delivery_enabled = 0 WHERE id = 1');
+    $pdo->prepare('INSERT INTO addresses (customer_id, raw_address, street, city, province, postal_code, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        ->execute([$primaryUserId, '3 Collection Guard Street, Lenasia, Gauteng, 1827', '3 Collection Guard Street', 'Lenasia', 'Gauteng', '1827', -26.36, 27.90]);
+    $collectionGuardAddressId = (int) $pdo->lastInsertId();
+    $collectionAddressError = 'Delivery addresses are unavailable while the business is collection only.';
+    $collectionAddressList = apiRequest('GET', '/addresses', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
+    apiExpect(($collectionAddressList['json']['success'] ?? false)
+        && ($collectionAddressList['json']['data'] ?? null) === [],
+        'Saved delivery addresses must not be listed while the business is collection-only.');
+    $collectionAddressCreate = apiRequest('POST', '/addresses', [
+        'street' => '4 New Collection Guard Street', 'city' => 'Lenasia', 'province' => 'Gauteng', 'postal_code' => '1827',
+    ], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($collectionAddressCreate['json']['success'] ?? true) === false
+        && ($collectionAddressCreate['json']['error'] ?? '') === $collectionAddressError,
+        'Customers must not create delivery addresses while the business is collection-only.');
+    $collectionAddressUpdate = apiRequest('PUT', '/addresses/' . $collectionGuardAddressId, [
+        'street' => '5 Changed Collection Guard Street', 'city' => 'Lenasia', 'province' => 'Gauteng', 'postal_code' => '1827',
+    ], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($collectionAddressUpdate['json']['success'] ?? true) === false
+        && ($collectionAddressUpdate['json']['error'] ?? '') === $collectionAddressError,
+        'Customers must not update saved delivery addresses while the business is collection-only.');
+    $collectionAddressDelete = apiRequest('DELETE', '/addresses/' . $collectionGuardAddressId, null, [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($collectionAddressDelete['json']['success'] ?? true) === false
+        && ($collectionAddressDelete['json']['error'] ?? '') === $collectionAddressError,
+        'Customers must not delete saved delivery addresses while the business is collection-only.');
+    $collectionAddressDefault = apiRequest('POST', '/addresses/' . $collectionGuardAddressId . '/default', [], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($collectionAddressDefault['json']['success'] ?? true) === false
+        && ($collectionAddressDefault['json']['error'] ?? '') === $collectionAddressError,
+        'Customers must not change the default delivery address while the business is collection-only.');
+    $collectionGuardAddressCheck = $pdo->prepare('SELECT raw_address, is_default FROM addresses WHERE id = ?');
+    $collectionGuardAddressCheck->execute([$collectionGuardAddressId]);
+    $collectionGuardAddress = $collectionGuardAddressCheck->fetch(PDO::FETCH_ASSOC);
+    apiExpect(($collectionGuardAddress['raw_address'] ?? null) === '3 Collection Guard Street, Lenasia, Gauteng, 1827'
+        && !(bool) ($collectionGuardAddress['is_default'] ?? true),
+        'Rejected collection-only address writes must leave saved address data unchanged.');
+
+    // Temporarily exercise legacy delivery address protections in the isolated
+    // test database; restore collection-only mode immediately afterward.
+    $pdo->exec('UPDATE business_settings SET delivery_enabled = 1 WHERE id = 1');
+    try {
     $pdo->prepare('INSERT INTO addresses (customer_id, raw_address, street, city, province, postal_code) VALUES (?, ?, ?, ?, ?, ?)')
         ->execute([$primaryUserId, '1 Historical Test Street, Lenasia, Gauteng, 1827', '1 Historical Test Street', 'Lenasia', 'Gauteng', '1827']);
     $historicalAddressId = (int) $pdo->lastInsertId();
@@ -487,6 +586,9 @@ try {
             $addressRaceHandle = null;
             $addressRaceMulti = null;
         }
+    }
+    } finally {
+        $pdo->exec('UPDATE business_settings SET delivery_enabled = 0 WHERE id = 1');
     }
 
     $foreignAddressPreview = apiRequest('POST', '/checkout/preview', [
@@ -654,8 +756,14 @@ try {
 
     echo "API integration and security checks passed.\n";
 } finally {
+    if ($originalDeliveryEnabled !== null) {
+        $pdo->prepare('UPDATE business_settings SET delivery_enabled = ? WHERE id = 1')->execute([$originalDeliveryEnabled]);
+    }
     if ($originalAdminEmail2fa !== null) {
         $pdo->prepare('UPDATE business_settings SET admin_email_2fa_enabled = ? WHERE id = 1')->execute([$originalAdminEmail2fa]);
+    }
+    if ($legacyFreeDeliveryPromotionId !== null) {
+        $pdo->prepare('DELETE FROM promotions WHERE id = ?')->execute([$legacyFreeDeliveryPromotionId]);
     }
     if ($adminUserId !== null) {
         $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$adminUserId]);

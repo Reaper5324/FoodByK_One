@@ -624,7 +624,7 @@ const initializeAdminLive = async () => {
             promotionList.replaceChildren();
             const promotions = data.top_promotions || [];
             const maximumPromotionSales = Math.max(1, ...promotions.map((promotion) => Number(promotion.sales || 0)));
-            const promotionTypes = { percentage: "Percentage off", fixed_amount: "Fixed amount off", buy_one_get_one: "Buy one, get one", free_delivery: "Free delivery" };
+            const promotionTypes = { percentage: "Percentage off", fixed_amount: "Fixed amount off", buy_one_get_one: "Buy one, get one", free_delivery: "Legacy delivery offer" };
             promotions.forEach((promotion) => {
                 const item = document.createElement("article"); item.className = "promotion-report-item";
                 const head = document.createElement("div"); head.className = "promotion-report-head";
@@ -800,7 +800,8 @@ const initializeAdminLive = async () => {
         const body = document.getElementById("promotionTableBody");
         if (!body) return;
         body.replaceChildren();
-        result.data.forEach((promo) => {
+        const currentPromotions = result.data.filter((promo) => promo.discount_type !== "free_delivery");
+        currentPromotions.forEach((promo) => {
             const row = document.createElement("tr");
             row.dataset.id = promo.id;
             makeCell(row, promo.code);
@@ -808,7 +809,7 @@ const initializeAdminLive = async () => {
             const offer = promo.discount_type === "percentage" ? `${value}% off`
                 : promo.discount_type === "fixed_amount" ? `${money(value)} off`
                 : promo.discount_type === "buy_one_get_one" ? "Buy one, get one free per paid item"
-                : promo.discount_type === "free_delivery" ? "Free delivery" : promo.discount_type;
+                : promo.discount_type;
             makeCell(row, offer);
             makeCell(row, promo.target_product_names?.length ? promo.target_product_names.join(", ") : "Whole order");
             makeCell(row, promo.start_date);
@@ -821,10 +822,10 @@ const initializeAdminLive = async () => {
             body.appendChild(row);
         });
         const setCount = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = String(value); };
-        setCount("totalPromotions", result.data.length);
-        setCount("activePromotions", result.data.filter((promo) => Boolean(Number(promo.is_active))).length);
-        setCount("inactivePromotions", result.data.filter((promo) => !Boolean(Number(promo.is_active))).length);
-        window.adminPromotions = result.data;
+        setCount("totalPromotions", currentPromotions.length);
+        setCount("activePromotions", currentPromotions.filter((promo) => Boolean(Number(promo.is_active))).length);
+        setCount("inactivePromotions", currentPromotions.filter((promo) => !Boolean(Number(promo.is_active))).length);
+        window.adminPromotions = currentPromotions;
     };
 
     const loadStaff = async () => {
@@ -1481,7 +1482,6 @@ const initializeAdminLive = async () => {
             ["business", "fa-store", "Business contact", "Public address and phone customers use to reach the store."],
             ["trading", "fa-clock", "Trading hours", "Choose which days you trade and set each day’s opening window."],
             ["orders", "fa-bag-shopping", "Order handling", "Control order acceptance, minimums, slot capacity, and cart limits."],
-            ["delivery", "fa-truck-fast", "Delivery & collection", "Set service areas, fees, free delivery, and fulfilment availability."],
             ["security", "fa-shield-halved", "Admin security", "Add an email verification step to administrator sign-in."]
         ];
         nav?.replaceChildren();
@@ -1649,7 +1649,7 @@ const initializeAdminLive = async () => {
         });
 
         addGrid("orders", [
-            ["minimum_order_amount", "Minimum order amount", { min: 0, max: 100000, step: "0.01", unit: "R", help: "Measured against item subtotal before promo-code discounts and delivery." }],
+            ["minimum_order_amount", "Minimum order amount", { min: 0, max: 100000, step: "0.01", unit: "R", help: "Measured against the item subtotal before promo-code discounts." }],
             ["slot_duration_minutes", "Slot length", { min: 5, max: 240, step: "1", unit: "min" }],
             ["max_orders_per_slot", "Maximum orders per time slot", { min: 1, max: 4294967295, step: "1", unit: "orders" }],
             ["max_advance_booking_days", "Maximum days ahead customers can book", { min: 1, max: 365, step: "1", unit: "days" }],
@@ -1659,23 +1659,12 @@ const initializeAdminLive = async () => {
 
         addToggle("security", "admin_email_2fa_enabled", "Require email code for admin login", "When enabled, administrators must enter a one-time code sent to their account email after entering their password. This setting is off by default.");
         addToggle("orders", "enforce_minimum_order", "Enforce minimum order amount", "When enabled, customers must meet the amount above before placing an order. Turn this off to show it as guidance only.");
-        addToggle("orders", "ordering_enabled", "Accept new orders", "Pause checkout for both delivery and collection.");
-
-        addGrid("delivery", [
-            ["business_lat", "Store latitude", { min: -90, max: 90, step: "0.000001", help: "Used as the origin when checking customer delivery distance." }],
-            ["business_long", "Store longitude", { min: -180, max: 180, step: "0.000001", help: "Used as the origin when checking customer delivery distance." }],
-            ["delivery_radius_km", "Maximum delivery distance", { min: 0, max: 9999.99, step: "0.01", unit: "km", help: "Delivery orders beyond this distance are not accepted." }],
-            ["collection_radius_km", "Suggest collection up to", { min: 0, max: 9999.99, step: "0.01", unit: "km", help: "For a delivery address beyond delivery range, show the collection suggestion up to this distance." }],
-            ["delivery_fee", "Delivery fee", { min: 0, max: 999999.99, step: "0.01", unit: "R" }],
-            ["free_delivery_threshold", "Free delivery above", { min: 0, max: 99999999.99, step: "0.01", unit: "R", help: "Set to R0 to disable the automatic threshold. The threshold uses the item subtotal before promo-code discounts." }]
-        ]);
-        addToggle("delivery", "delivery_enabled", "Offer delivery", "Customers can choose delivery at checkout.");
-        addToggle("delivery", "collection_enabled", "Offer collection", "Customers can collect orders from the store.");
+        addToggle("orders", "ordering_enabled", "Accept new collection orders", "Pause checkout for new collection orders.");
 
         const getCurrentState = () => {
             const state = {};
             new FormData(form).forEach((value, key) => { state[key] = value; });
-            ["ordering_enabled", "delivery_enabled", "collection_enabled", "enforce_minimum_order", "admin_email_2fa_enabled"].forEach((key) => {
+            ["ordering_enabled", "enforce_minimum_order", "admin_email_2fa_enabled"].forEach((key) => {
                 state[key] = Boolean(form.elements.namedItem(key).checked);
             });
             state.trading_hours = [...form.querySelectorAll(".hr")].map((row, index) => ({
@@ -2095,7 +2084,7 @@ const initializeAdminLive = async () => {
                 const input = form.elements.namedItem(key);
                 body[key] = input.type === "checkbox" ? input.checked : input.type === "number" ? Number(value) : value;
             });
-            ["ordering_enabled", "delivery_enabled", "collection_enabled", "enforce_minimum_order","admin_email_2fa_enabled" ].forEach((key) => {
+            ["ordering_enabled", "enforce_minimum_order", "admin_email_2fa_enabled" ].forEach((key) => {
                 body[key] = Boolean(form.elements.namedItem(key).checked);
             });
             body.trading_hours = [...form.querySelectorAll(".hr")].map((row, index) => ({
@@ -2289,7 +2278,7 @@ const initializeAdminLive = async () => {
                 ? "Rand amount off eligible items, capped at their subtotal."
                 : type === "buy_one_get_one"
                     ? "For each eligible product, buy two and the lower-priced unit is free."
-                    : "Waives the delivery fee. Selected products can be required in the basket.";
+                    : "Choose a supported menu-item offer.";
     };
     document.getElementById("promotionType")?.addEventListener("change", updatePromotionValueUI);
     updatePromotionValueUI();

@@ -251,6 +251,41 @@ test('order tracking uses delivery-specific progress labels', async ({ page }) =
   await expect(page.locator('.order-progress')).toContainText('Delivered');
 });
 
+test('account page does not expose saved delivery-address management', async ({ page }) => {
+  let addressRequests = 0;
+  await page.route(/\/auth\/me$/, (route) => route.fulfill({
+    status: 401,
+    contentType: 'application/json',
+    body: JSON.stringify({ success: false, data: null, error: 'Authentication required.' }),
+  }));
+  await page.route(/\/addresses(?:\/|$)/, (route) => {
+    addressRequests += 1;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data: [] }) });
+  });
+
+  await page.goto('/pages/auth/account.html');
+  await expect(page.locator('#profileMessage')).toContainText('Authentication required.');
+  await expect(page.locator('#deliveryAddressForm, #deliveryAddressList, #sec-addresses')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Delivery addresses' })).toHaveCount(0);
+  expect(addressRequests).toBe(0);
+});
+
+test('customer promotion page filters legacy delivery offers and explains collection-only service', async ({ page }) => {
+  await mockAnonymousSession(page);
+  await page.route('**/promotions/active**', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ success: true, data: [{
+      id: 11, code: 'OLDDELIVERY', discount_type: 'free_delivery', discount_value: 0,
+      target_product_ids: [], target_product_names: [],
+    }] }),
+  }));
+
+  await page.goto('/pages/customer/promotions.html');
+  await expect(page.locator('.promotion-card')).toHaveCount(0);
+  await expect(page.locator('#promotionsMessage')).toContainText('no current menu-item offers');
+  await expect(page.locator('main')).toContainText('currently accepts collection orders only');
+});
+
 test('every targeted menu item displays its applicable promotion', async ({ page }) => {
   await mockAnonymousSession(page);
   await page.route(/\/categories$/, (route) => route.fulfill({
@@ -300,6 +335,36 @@ test('customer promotions show the matching targeted product image', async ({ pa
   await expect(promotionProduct).toContainText('Chicken Kota');
   await expect(promotionProduct.locator('img')).toHaveAttribute('src', 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=');
   await expect(promotionProduct).toHaveAttribute('href', 'menu-item.html?id=12');
+});
+
+test('admin promotion management hides legacy free-delivery offers', async ({ page }) => {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': 'http://127.0.0.1:4173',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Headers': 'Content-Type, X-CSRF-Token, X-Session-Token',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  };
+  const fulfillJson = (data) => ({ headers: corsHeaders, contentType: 'application/json', body: JSON.stringify({ success: true, data }) });
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+  await page.route(/\/auth\/me$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill({ ...fulfillJson({ id: 7, full_name: 'Test Admin', email: 'admin@example.test', role: 'admin' }), headers: { ...corsHeaders, 'X-CSRF-Token': 'test-csrf-token' } }));
+  await page.route(/\/admin\/promotions$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill(fulfillJson([
+      { id: 1, code: 'OLDDELIVERY', discount_type: 'free_delivery', discount_value: 0, is_active: 0 },
+      { id: 2, code: 'MEAL10', discount_type: 'percentage', discount_value: 10, is_active: 1 },
+    ])));
+  await page.route(/\/admin\/products$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill(fulfillJson([])));
+
+  await page.goto('/admin/promotions.html', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#adminLoadingState')).toHaveCount(0);
+  await expect(page.locator('#promotionTableBody tr')).toHaveCount(1);
+  await expect(page.locator('#promotionTableBody')).not.toContainText('OLDDELIVERY');
+  await expect(page.locator('#promotionTableBody')).toContainText('MEAL10');
+  await expect(page.locator('#promotionType option[value="free_delivery"]')).toHaveCount(0);
 });
 
 test('customization selection updates the price and sends selected option IDs', async ({ page }) => {
@@ -475,6 +540,8 @@ test('admin settings search, discard and save buttons work and prevent duplicate
     : route.fulfill({ headers: corsHeaders, contentType: 'application/json', body: JSON.stringify({ success: true, data: { enabled: false } }) }));
   await page.goto('/admin/settings.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#adminLoadingState')).toHaveCount(0);
+  await expect(page.locator('#settings-delivery')).toHaveCount(0);
+  await expect(page.locator('[name="delivery_enabled"], [name="delivery_fee"], [name="free_delivery_threshold"]')).toHaveCount(0);
   const save = page.locator('#saveBtn');
   const discard = page.locator('#discardBtn');
   await expect(save).toBeEnabled();
@@ -496,6 +563,8 @@ test('admin settings search, discard and save buttons work and prevent duplicate
   await save.click({ force: true });
   releaseSave();
   await expect.poll(() => submittedSettings?.max_advance_booking_days).toBe(42);
+  expect(submittedSettings).not.toHaveProperty('delivery_enabled');
+  expect(submittedSettings).not.toHaveProperty('delivery_fee');
   await expect(page.locator('#setting-max_advance_booking_days')).toHaveValue('42');
   await expect(save).toBeEnabled();
 });

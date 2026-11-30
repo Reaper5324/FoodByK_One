@@ -102,6 +102,7 @@ class AddressService {
     }
 
     public function update(int $addressId, int $customerId, array $input): array {
+        if ($this->collectionOnly()) return $this->failure('Delivery addresses are unavailable while the business is collection only.');
         $existing = Address::findById($addressId);
         if (!$existing || $existing->customer_id !== $customerId) return $this->failure('Address not found.');
         $validated = $this->validateInput($input, $existing);
@@ -205,6 +206,7 @@ class AddressService {
     }
 
     public function delete(int $addressId, int $customerId): array {
+        if ($this->collectionOnly()) return $this->failure('Delivery addresses are unavailable while the business is collection only.');
         $db = Database::getConnection();
         try {
             $db->beginTransaction();
@@ -231,6 +233,7 @@ class AddressService {
      * @return array ['success' => bool, 'data' => Address, 'error' => ?string]
      */
     public function setDefault(int $addressId, int $customerId): array {
+        if ($this->collectionOnly()) return $this->failure('Delivery addresses are unavailable while the business is collection only.');
         $db = Database::getConnection();
         try {
             $db->beginTransaction();
@@ -253,6 +256,7 @@ class AddressService {
 
     // Return the saved default address, or null if none has been selected.
     public function getDefault(int $customerId): array {
+        if ($this->collectionOnly()) return $this->success(null);
         $addresses = Address::findBy('customer_id', $customerId);
         $default = array_values(array_filter(
             $addresses,
