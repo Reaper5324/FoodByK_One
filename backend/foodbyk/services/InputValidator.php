@@ -3,6 +3,10 @@
 /** Small validators for values that cross the HTTP boundary. */
 final class InputValidator {
 
+    public static function normaliseEmail(mixed $value): string {
+        return is_string($value) ? strtolower(trim($value)) : '';
+    }
+
     /**
      * Accept only an integer or an all-digit string that fits PHP's integer
      * range. Floats, signs, whitespace, exponents, and decimal strings fail.

@@ -163,7 +163,7 @@ try {
     apiExpect(!isset($registration['headers']['set-cookie']), 'Registration must not start a session before the email is verified.');
     $duplicateRegistration = apiRequest('POST', '/auth/register', [
         'name' => 'Integration Customer',
-        'email' => $email,
+        'email' => '  ' . strtoupper($email) . '  ',
         'password' => $password,
         'phone' => '+27820000000',
         'terms_accepted' => true,
@@ -174,6 +174,10 @@ try {
         'Duplicate and new valid registrations must have indistinguishable responses.');
     apiExpect(!isset($registration['json']['data']['email_sent']) && !isset($registration['json']['data']['email']),
         'Registration acknowledgements must not expose email delivery or echo account identity.');
+    $normalizedRegistrationCount = $pdo->prepare('SELECT COUNT(*) FROM users WHERE email = ?');
+    $normalizedRegistrationCount->execute([$email]);
+    apiExpect((int) $normalizedRegistrationCount->fetchColumn() === 1,
+        'A duplicate registration using a whitespace-padded, case-variant email must not create another account.');
 
     // Exercise the per-email registration throttle from a unique synthetic IP
     // and remove only this test's rate-limit records during teardown.
@@ -190,18 +194,43 @@ try {
         'terms_accepted' => false,
         'privacy_notice_acknowledged' => false,
     ];
-    for ($attempt = 0; $attempt < 3; $attempt++) {
-        $allowedRegistrationAttempt = apiRequest('POST', '/auth/register', $registrationLimitRequest, [
+    $registrationEmailVariants = [
+        $registrationLimitEmail,
+        '  ' . strtoupper($registrationLimitEmail) . '  ',
+        strtoupper($registrationLimitEmail),
+    ];
+    foreach ($registrationEmailVariants as $emailVariant) {
+        $request = $registrationLimitRequest;
+        $request['email'] = $emailVariant;
+        $allowedRegistrationAttempt = apiRequest('POST', '/auth/register', $request, [
             'X-Real-IP: ' . $registrationLimitIp,
         ]);
-        apiExpect($allowedRegistrationAttempt['status'] >= 400 && $allowedRegistrationAttempt['status'] < 429,
-            'The per-email registration limit must allow its first three requests through to validation.');
+        apiExpect($allowedRegistrationAttempt['status'] === 400,
+            'The first three registration requests must reach validation; received HTTP '
+            . $allowedRegistrationAttempt['status'] . ' with body ' . $allowedRegistrationAttempt['body']);
     }
-    $throttledRegistrationAttempt = apiRequest('POST', '/auth/register', $registrationLimitRequest, [
+    $throttledRegistrationRequest = $registrationLimitRequest;
+    $throttledRegistrationRequest['email'] = '  ' . strtoupper($registrationLimitEmail) . '  ';
+    $throttledRegistrationAttempt = apiRequest('POST', '/auth/register', $throttledRegistrationRequest, [
         'X-Real-IP: ' . $registrationLimitIp,
     ]);
     apiExpect($throttledRegistrationAttempt['status'] === 429,
-        'The fourth request for the same normalized registration email must be rate limited.');
+        'The fourth request for the same normalized registration email must be rate limited; received HTTP '
+        . $throttledRegistrationAttempt['status'] . ' with body ' . $throttledRegistrationAttempt['body']);
+
+    $rateLimitPlaceholders = implode(',', array_fill(0, count($registrationRateLimitIdentifiers), '?'));
+    $expireRegistrationLimitRecords = $pdo->prepare(
+        "UPDATE login_attempts
+         SET attempted_at = DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 901 SECOND)
+         WHERE identifier IN ({$rateLimitPlaceholders})"
+    );
+    $expireRegistrationLimitRecords->execute($registrationRateLimitIdentifiers);
+    $expiredRegistrationLimitAttempt = apiRequest('POST', '/auth/register', $throttledRegistrationRequest, [
+        'X-Real-IP: ' . $registrationLimitIp,
+    ]);
+    apiExpect($expiredRegistrationLimitAttempt['status'] === 400,
+        'Expired registration attempts must leave the request available for validation; received HTTP '
+        . $expiredRegistrationLimitAttempt['status'] . ' with body ' . $expiredRegistrationLimitAttempt['body']);
 
     // Unverified customers must not be able to sign in.
     $unverifiedLogin = apiRequest('POST', '/auth/login', ['email' => $email, 'password' => $password], ['Origin: https://foodbyks.netlify.app'], $cookieFile);

@@ -24,6 +24,8 @@ function expect(bool $condition, string $message): void {
 foreach ([1 => 1, 6 => 6, '1' => 1, '6' => 6] as $input => $expected) {
     expect(InputValidator::positiveInteger($input) === $expected, 'Positive integer validator rejected a valid whole-number quantity.');
 }
+expect(InputValidator::normaliseEmail('  Customer.Name@Example.Test  ') === 'customer.name@example.test',
+    'Email normalization must trim surrounding whitespace and compare addresses case-insensitively.');
 foreach ([0, -1, 1.5, 1.0, '1.5', '1e3', 'abc', '', ' ', '+1', '0006', '999999999999999999999999999999'] as $input) {
     expect(InputValidator::positiveInteger($input) === null, 'Positive integer validator accepted malformed or out-of-range input.');
 }

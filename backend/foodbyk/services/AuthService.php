@@ -55,7 +55,7 @@ class AuthService {
             return $this->failure('Please accept the current terms and acknowledge the privacy notice to create an account.');
         }
         $name = trim($name);
-        $email = $this->normaliseEmail($email);
+        $email = InputValidator::normaliseEmail($email);
         $phone = $this->normalisePhone($phone);
 
         $error = $this->validateRegistrationInput($name, $email, $password, $phone);
@@ -131,7 +131,7 @@ class AuthService {
     }
 
     public function login(string $email, string $password): array {
-        $email = $this->normaliseEmail($email);
+        $email = InputValidator::normaliseEmail($email);
         if ($email === '' || $password === '') {
             RateLimitMiddleware::recordLoginFailure($email);
             return $this->failure('Invalid email or password.');
@@ -340,7 +340,7 @@ class AuthService {
     }
 
     public function resendVerificationEmail(string $email): array {
-        $email = $this->normaliseEmail($email);
+        $email = InputValidator::normaliseEmail($email);
         if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
             return $this->failure('Enter a valid email address.');
         }
@@ -388,7 +388,7 @@ class AuthService {
     // Staff set their password from the setup link sent by email.
     public function createStaffAccount(string $name, string $email, string $role, ?string $phone = null): array {
         $name = trim($name);
-        $email = $this->normaliseEmail($email);
+        $email = InputValidator::normaliseEmail($email);
         $phone = $this->normalisePhone($phone);
 
         if (!in_array($role, [Role::STAFF, Role::ADMIN], true)) {
@@ -437,7 +437,7 @@ class AuthService {
         }
 
         $name = trim((string) ($input['full_name'] ?? $user->full_name));
-        $email = $this->normaliseEmail((string) ($input['email'] ?? $user->email));
+        $email = InputValidator::normaliseEmail($input['email'] ?? $user->email);
         $phone = array_key_exists('phone', $input)
             ? $this->normalisePhone($input['phone'] === null ? null : (string) $input['phone'])
             : $user->phone;
@@ -662,7 +662,7 @@ class AuthService {
         }
 
         $name = trim((string) ($input['full_name'] ?? ''));
-        $email = $this->normaliseEmail((string) ($input['email'] ?? ''));
+        $email = InputValidator::normaliseEmail($input['email'] ?? '');
         $phone = $this->normalisePhone(isset($input['phone']) ? (string) $input['phone'] : null);
         $address = array_key_exists('address', $input) ? trim((string) $input['address']) : (string) ($user->address ?? '');
         $city = array_key_exists('city', $input) ? trim((string) $input['city']) : (string) ($user->city ?? '');
@@ -720,7 +720,7 @@ class AuthService {
     }
 
     public function requestPasswordReset(string $email): array {
-        $email = $this->normaliseEmail($email);
+        $email = InputValidator::normaliseEmail($email);
         $user = User::findByEmail($email);
 
         if($user == null){return $this->success(null);}
@@ -760,10 +760,6 @@ class AuthService {
         PasswordReset::deleteForUser($user->id);
 
         return $this->success(null);
-    }
-
-    private function normaliseEmail(string $email): string {
-        return strtolower(trim($email));
     }
 
     private function sendAccountLink(string $email, string $name, string $token, bool $invite): bool {

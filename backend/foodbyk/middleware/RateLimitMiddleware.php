@@ -39,7 +39,12 @@ class RateLimitMiddleware implements Middleware {
         }
 
         try {
-            $cutoff = date('Y-m-d H:i:s', time() - $this->windowSeconds);
+            // Compare TIMESTAMP values against the database session clock, not PHP's
+            // Africa/Johannesburg timezone, which may differ from MySQL's timezone.
+            $cutoff = (string) $db->query(sprintf(
+                'SELECT DATE_SUB(CURRENT_TIMESTAMP, INTERVAL %d SECOND)',
+                $this->windowSeconds
+            ))->fetchColumn();
             $db->prepare('DELETE FROM login_attempts WHERE attempted_at <= ?')->execute([$cutoff]);
 
             foreach ($keys as $key) {
@@ -73,7 +78,7 @@ class RateLimitMiddleware implements Middleware {
 
     public static function recordLoginFailure(string $email): void {
         $keys = ['login:ip:' . self::clientIp()];
-        $email = strtolower(trim($email));
+        $email = InputValidator::normaliseEmail($email);
         if ($email !== '') {
             $keys[] = 'login:email:' . hash('sha256', $email);
         }
@@ -90,13 +95,13 @@ class RateLimitMiddleware implements Middleware {
         if ($this->scope === 'request') return ['request:ip:' . $ip];
         if ($this->scope === 'assistant') return ['assistant:ip:' . $ip];
         if ($this->scope === 'register') {
-            $email = strtolower(trim((string) $request->input('email', '')));
+            $email = InputValidator::normaliseEmail($request->input('email', ''));
             $keys = ['register:ip:' . $ip];
             if ($email !== '') $keys[] = 'register:email:' . hash('sha256', $email);
             return $keys;
         }
         if ($this->scope === 'verification') {
-            $email = strtolower(trim((string) $request->input('email', '')));
+            $email = InputValidator::normaliseEmail($request->input('email', ''));
             $keys = ['verification:ip:' . $ip];
             if ($email !== '') $keys[] = 'verification:email:' . hash('sha256', $email);
             return $keys;
@@ -110,7 +115,7 @@ class RateLimitMiddleware implements Middleware {
             return $keys;
         }
 
-        $email = strtolower(trim((string) $request->input('email', '')));
+        $email = InputValidator::normaliseEmail($request->input('email', ''));
         $keys = ['login:ip:' . $ip];
         if ($email !== '') $keys[] = 'login:email:' . hash('sha256', $email);
         return $keys;
