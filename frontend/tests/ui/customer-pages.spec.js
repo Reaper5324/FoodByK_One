@@ -150,11 +150,21 @@ test('customer navigation fits on one desktop row and collapses to a tablet hamb
 });
 
 test('all customer pages use the homepage footer and include Contact support', async ({ page }) => {
-  await page.route(/https:\/\/api\.foodbyk\.co\.za\//, (route) => route.fulfill({
-    status: 401,
-    contentType: 'application/json',
-    body: JSON.stringify({ success: false, data: null, error: 'Authentication required.' }),
-  }));
+  await page.route(/https:\/\/api\.foodbyk\.co\.za\//, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const data = path === '/auth/me'
+      ? { id: 7, role: 'customer', full_name: 'Test Customer' }
+      : path === '/cart' ? { items: [] }
+        : path === '/business/settings'
+          ? { trading_hours: [], ordering_enabled: true, delivery_enabled: false, collection_enabled: true }
+          : path === '/loyalty/balance' ? { points: 0, estimated_value: 0 }
+            : path === '/orders' ? { orders: [], total: 0 }
+              : [];
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data }),
+    });
+  });
 
   for (const path of [
     '/pages/customer/cart.html',
@@ -166,7 +176,7 @@ test('all customer pages use the homepage footer and include Contact support', a
     '/pages/customer/promotions.html',
     '/pages/customer/support.html',
   ]) {
-    await page.goto(path, { waitUntil: 'domcontentloaded' });
+    await page.goto(path, { waitUntil: 'networkidle' });
     const footer = page.locator('footer.home-footer');
     await expect(footer, path).toHaveCount(1);
     await expect(footer.getByRole('link', { name: 'Contact support' }), path)

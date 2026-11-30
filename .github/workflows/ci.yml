@@ -30,6 +30,8 @@ jobs:
         run: php backend/tests/model_checks.php
       - name: Run payment-token security checks
         run: php backend/tests/security_checks.php
+      - name: Verify Railway Apache port configuration
+        run: sh backend/tests/apache_startup_checks.sh
 
   database-and-api-integration:
     name: Database, API integration, and authorization tests
