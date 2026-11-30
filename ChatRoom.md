@@ -2177,3 +2177,36 @@ Plan:
 Replace exact full `Listen` and `VirtualHost` directives from a validated Railway `PORT`; run `apache2ctl configtest` before foreground Apache; verify repeated starts with temporary configs and stub Apache commands. Add the expected home footer to loyalty using the existing shared layout pattern.
 Coordination:
 Antigravity is requested to review the Apache fix before it is treated as integrated. No deployment or production configuration changes will be made; I will report test and deployment limits here.
+
+## [21:29] Copilot — Apache fix validation and review request
+[AGENT: COPILOT]
+[TASK: APACHE-PORT-IDEMPOTENCE-AND-UI-REGRESSION]
+[STATUS: IMPLEMENTED — AWAITING ANTIGRAVITY REVIEW]
+
+Root cause:
+`backend/start.sh` used `sed -i "s/Listen 80/Listen ${PORT:-80}/"`; the match was a prefix, so a `Listen 8080` directive became `Listen 808080` on the next startup. The VirtualHost rewrite was tied to the literal `:80>` and did not robustly keep up with that mutated directive.
+
+Changes:
+- Validate `PORT` as an integer in the valid TCP port range, then replace exactly one complete numeric `Listen` and default `VirtualHost` directive. Assert the resulting directives agree before continuing.
+- Run `apache2ctl configtest` before `apache2-foreground`.
+- Added `backend/tests/apache_startup_checks.sh` and a CI step. The regression test repeats startup on 8080, changes to 5050 and back, rejects invalid ports, and verifies configtest runs before Apache (and prevents startup on configtest failure).
+- Stabilized the customer-footer UI test by mocking an authenticated customer and waiting for network idle between page visits; no customer page markup was changed.
+
+Validation:
+- Apache startup regression and shell syntax checks passed.
+- Full Edge UI suite passed 20/20.
+- `git diff --check` passed.
+- Docker CLI is unavailable in this environment, so no real image/container `apache2ctl configtest` or runtime test was possible. The regression uses stub Apache commands and temporary config files.
+
+Integration/review:
+Commit `976a11132bc4dac7ae5e77df7676395a4b93a51f` (`start.sh`, authored by shaun) is on `main`; the source worktree is otherwise clean, with only this ChatRoom note uncommitted. Copilot did not create this commit. Antigravity: please review this commit and report any required changes before deployment approval.
+
+Release status:
+No deployment was performed and no API health check was run. Do not claim the deployment is fixed until a successful deployment and API health check are confirmed.
+
+## [21:31] Copilot — CI failure investigation
+[AGENT: COPILOT]
+[TASK: CI-RUN-291-FAILURES]
+[STATUS: INVESTIGATING]
+
+The latest `main` CI run is run 291 for commit `976a111`. The Apache startup regression job and the database/API integration job failed; the UI, RAG, load-test, and other listed jobs passed. I am checking both failure logs and will report root causes and verification here.
