@@ -111,7 +111,6 @@ $createdCategoryId = null;
 $adminUserId = null;
 $originalAdminEmail2fa = null;
 $originalDeliveryEnabled = null;
-$originalCommissionConfig = null;
 $legacyFreeDeliveryPromotionId = null;
 $originalCapacity = null;
 $originalAdvance = null;
@@ -791,28 +790,6 @@ try {
         apiExpect($persistedRaceAddress->fetchColumn() === $updatedRaceAddress['raw_address'],
             'A stale update must not overwrite the address already referenced by the concurrent historical order.');
     } finally {
-        if ($originalCommissionConfig !== false && is_array($originalCommissionConfig)) {
-            $currentRevision = (int) $pdo->query('SELECT revision FROM commission_configurations WHERE id = 1')->fetchColumn();
-            $restoreConfig = $pdo->prepare(
-                'UPDATE commission_configurations
-                 SET revision = ?, status = ?, commission_rate_bps = ?, reference_base_subtotal = ?,
-                     payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?, email_cost = ?,
-                     source_label = ?, source_notes = ?, updated_by = NULL
-                 WHERE id = 1'
-            );
-            $restoreConfig->execute([
-                $currentRevision + 1,
-                $originalCommissionConfig['status'],
-                $originalCommissionConfig['commission_rate_bps'],
-                $originalCommissionConfig['reference_base_subtotal'],
-                $originalCommissionConfig['payfast_percent_bps'],
-                $originalCommissionConfig['payfast_fixed_fee'],
-                $originalCommissionConfig['whatsapp_per_order'],
-                $originalCommissionConfig['email_cost'],
-                $originalCommissionConfig['source_label'],
-                $originalCommissionConfig['source_notes'],
-            ]);
-        }
         if ($pdo->inTransaction()) $pdo->rollBack();
         if ($addressRaceMulti !== null && $addressRaceHandle !== null) {
             $running = 1;
@@ -829,6 +806,29 @@ try {
         }
     }
     } finally {
+        if ($originalCommissionConfig !== false && is_array($originalCommissionConfig)) {
+            $currentRevision = (int) $pdo->query('SELECT revision FROM commission_configurations WHERE id = 1')->fetchColumn();
+            $restoreConfig = $pdo->prepare(
+                'UPDATE commission_configurations
+                 SET revision = ?, status = ?, pricing_mode = ?, commission_rate_bps = ?, reference_base_subtotal = ?,
+                     payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?, email_cost = ?,
+                     source_label = ?, source_notes = ?, updated_by = NULL
+                 WHERE id = 1'
+            );
+            $restoreConfig->execute([
+                $currentRevision + 1,
+                $originalCommissionConfig['status'],
+                $originalCommissionConfig['pricing_mode'],
+                $originalCommissionConfig['commission_rate_bps'],
+                $originalCommissionConfig['reference_base_subtotal'],
+                $originalCommissionConfig['payfast_percent_bps'],
+                $originalCommissionConfig['payfast_fixed_fee'],
+                $originalCommissionConfig['whatsapp_per_order'],
+                $originalCommissionConfig['email_cost'],
+                $originalCommissionConfig['source_label'],
+                $originalCommissionConfig['source_notes'],
+            ]);
+        }
         $pdo->exec('UPDATE business_settings SET delivery_enabled = 0 WHERE id = 1');
     }
 
@@ -1059,6 +1059,113 @@ try {
     ], $secondCookieFile);
     apiExpect(($clearFirstCart['json']['success'] ?? false) && ($clearSecondCart['json']['success'] ?? false),
         'Cart fixtures must be cleared after the concurrent checkout test.');
+
+    $basketModeConfig = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => (int) $restoreCommission['json']['data']['revision'],
+        'pricing_mode' => 'basket_cost_recovery',
+        'commission_rate_bps' => 1000,
+        'enabled' => true,
+        'reason' => 'Exercise basket-level cost recovery checkout',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($basketModeConfig['json']['success'] ?? false)
+        && ($basketModeConfig['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
+        'An administrator must be able to select basket-level recovery through the existing commission settings.');
+    foreach ([$productId, $secondProductId] as $basketProductId) {
+        $added = apiRequest('POST', '/cart/items', ['product_id' => $basketProductId, 'quantity' => 1], [
+            'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+            'Origin: https://foodbyks.netlify.app',
+        ], $cookieFile);
+        apiExpect(($added['json']['success'] ?? false), 'Basket recovery integration items must be addable to the cart.');
+    }
+    $basketCart = apiRequest('GET', '/cart', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
+    $basketBaseSubtotalCents = (int) round((
+        (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn()
+        + (float) $pdo->query('SELECT price FROM products WHERE id = ' . $secondProductId)->fetchColumn()
+    ) * 100);
+    $basketNumerator = ($basketBaseSubtotalCents + 302) * 10000;
+    $expectedBasketTotalCents = intdiv($basketNumerator, 9680)
+        + ($basketNumerator % 9680 === 0 ? 0 : 1);
+    apiExpect(($basketCart['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery'
+        && abs((float) ($basketCart['json']['data']['total'] ?? -1) - $expectedBasketTotalCents / 100) < 0.001,
+        'Basket cart pricing must use the discounted food subtotal, fixed costs, and percentage cost recovery.');
+    $basketPreview = apiRequest('POST', '/checkout/preview', ['fulfilment_type' => 'collection'], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($basketPreview['json']['success'] ?? false)
+        && ($basketPreview['json']['data']['discounts_embedded_in_item_prices'] ?? false) === true
+        && abs((float) ($basketPreview['json']['data']['total'] ?? -1) - $expectedBasketTotalCents / 100) < 0.001
+        && array_sum(array_map(
+            static fn(array $item): int => (int) round((float) ($item['line_total'] ?? 0) * 100),
+            $basketPreview['json']['data']['items'] ?? []
+        )) === $expectedBasketTotalCents,
+        'Basket checkout preview item prices must reconcile exactly to the basket total without a separate recovery charge.');
+    $basketSlot = null;
+    for ($offset = 0; $offset <= 30 && $basketSlot === null; $offset++) {
+        $date = (new DateTimeImmutable('today', new DateTimeZone('Africa/Johannesburg')))->modify('+' . $offset . ' days')->format('Y-m-d');
+        $available = apiRequest('GET', '/checkout/slots?date=' . $date, null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
+        foreach (($available['json']['data'] ?? []) as $slot) {
+            if (($slot['available'] ?? false) && (int) ($slot['remaining'] ?? 0) > 0) {
+                $basketSlot = $slot;
+                break;
+            }
+        }
+    }
+    apiExpect(is_array($basketSlot), 'Basket recovery checkout must have a valid collection slot.');
+    $basketSubmit = apiRequest('POST', '/checkout/submit', [
+        'fulfilment_type' => 'collection',
+        'requested_window_start' => $basketSlot['start'],
+        'requested_window_end' => $basketSlot['end'],
+        'quote_fingerprint' => $basketPreview['json']['data']['quote_fingerprint'],
+    ], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($basketSubmit['json']['success'] ?? false)
+        && ($basketSubmit['json']['data']['order']['pricing_mode'] ?? '') === 'basket_cost_recovery',
+        'Basket recovery checkout submission must expose its saved pricing mode on the trusted order and create PayFast setup.');
+    $basketOrderId = (int) ($basketSubmit['json']['data']['order']['id'] ?? 0);
+    $basketSnapshotQuery = $pdo->prepare(
+        'SELECT o.pricing_mode, o.subtotal, o.base_subtotal, o.commission_gross_amount,
+                o.discounted_base_subtotal, p.amount AS payment_amount,
+                SUM(oi.pricing_final_line_total) AS item_final_total,
+                SUM(oi.pricing_recovery_line_amount) AS item_recovery_total
+         FROM orders o
+         JOIN order_items oi ON oi.order_id = o.id
+         JOIN payments p ON p.order_id = o.id
+         WHERE o.id = ?
+         GROUP BY o.id'
+    );
+    $basketSnapshotQuery->execute([$basketOrderId]);
+    $basketSnapshot = $basketSnapshotQuery->fetch(PDO::FETCH_ASSOC);
+    apiExpect($basketSnapshot !== false
+        && $basketSnapshot['pricing_mode'] === 'basket_cost_recovery'
+        && (float) $basketSnapshot['subtotal'] === $expectedBasketTotalCents / 100
+        && (float) $basketSnapshot['base_subtotal'] === $basketBaseSubtotalCents / 100
+        && (float) $basketSnapshot['discounted_base_subtotal'] === $basketBaseSubtotalCents / 100
+        && (float) $basketSnapshot['commission_gross_amount'] === ($expectedBasketTotalCents - $basketBaseSubtotalCents) / 100
+        && (float) $basketSnapshot['item_final_total'] === $expectedBasketTotalCents / 100
+        && (float) $basketSnapshot['item_recovery_total'] === ($expectedBasketTotalCents - $basketBaseSubtotalCents) / 100
+        && (float) $basketSnapshot['payment_amount'] === $expectedBasketTotalCents / 100,
+        'Basket orders, order-item recovery allocations, and PayFast amounts must persist the same server-calculated total.');
+    $basketHistoricalTotal = (float) $basketSnapshot['subtotal'];
+    $basketRateChange = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => (int) $basketModeConfig['json']['data']['revision'],
+        'pricing_mode' => 'basket_cost_recovery',
+        'commission_rate_bps' => 1500,
+        'enabled' => true,
+        'reason' => 'Verify basket commission rate does not stack',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    $basketHistoricalCheck = $pdo->prepare(
+        'SELECT o.subtotal, p.amount FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.id = ?'
+    );
+    $basketHistoricalCheck->execute([$basketOrderId]);
+    $basketHistoricalAfterChange = $basketHistoricalCheck->fetch(PDO::FETCH_ASSOC);
+    apiExpect(($basketRateChange['json']['success'] ?? false)
+        && $basketHistoricalAfterChange !== false
+        && (float) $basketHistoricalAfterChange['subtotal'] === $basketHistoricalTotal
+        && (float) $basketHistoricalAfterChange['amount'] === $basketHistoricalTotal,
+        'Changing flat commission settings must not stack onto basket recovery or change a historical basket order.');
 
     // Recreate the deletion fixture instead of reusing a stale cart item ID.
     $deleteCartAdd = apiRequest('POST', '/cart/items', ['product_id' => $productId, 'quantity' => 1], [

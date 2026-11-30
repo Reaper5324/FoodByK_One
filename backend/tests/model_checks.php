@@ -1,12 +1,13 @@
 <?php
 
 require_once __DIR__ . '/../foodbyk/models/model.php';
+require_once __DIR__ . '/../foodbyk/models/Promotion.php';
+require_once __DIR__ . '/../foodbyk/services/BasketPricingService.php';
 require_once __DIR__ . '/../foodbyk/models/Address.php';
 require_once __DIR__ . '/../foodbyk/models/Order.php';
 require_once __DIR__ . '/../foodbyk/models/OrderItem.php';
 require_once __DIR__ . '/../foodbyk/models/CommissionConfiguration.php';
 require_once __DIR__ . '/../foodbyk/models/Product.php';
-require_once __DIR__ . '/../foodbyk/models/Promotion.php';
 require_once __DIR__ . '/../foodbyk/services/AuthService.php';
 require_once __DIR__ . '/../foodbyk/services/ProductService.php';
 require_once __DIR__ . '/../foodbyk/services/ProductOptionService.php';
@@ -56,6 +57,50 @@ foreach ([9700 => 10333, 15000 => 15808, 25000 => 26138] as $baseCents => $total
     expect(CommissionService::costRecoveryIllustrationCents($baseCents, 320, 200, 102) === $totalCents,
         'Basket-level cost-recovery illustrations must remain distinct from the flat item markup.');
 }
+expect(BasketPricingService::customerTotalCents(8000, 320, 200, 102) === 8577,
+    'Basket recovery must round the required customer total upward to avoid under-recovery.');
+$basketItems = [
+    [
+        'cart_item_id' => 11, 'product_id' => 1, 'product_name' => 'Chicken burger',
+        'quantity' => 1, 'base_unit_price_cents' => 5000, 'unit_price_cents' => 5000, 'customizations' => [],
+    ],
+    [
+        'cart_item_id' => 12, 'product_id' => 2, 'product_name' => 'Fries',
+        'quantity' => 1, 'base_unit_price_cents' => 3000, 'unit_price_cents' => 3000, 'customizations' => [],
+    ],
+];
+$basketPricing = (new BasketPricingService())->calculate(
+    $basketItems,
+    500,
+    Promotion::TYPE_FIXED_AMOUNT,
+    [1],
+    [],
+    200,
+    320,
+    200,
+    102
+);
+expect($basketPricing['customer_total_cents'] === 7854,
+    'Basket recovery must apply product discounts and loyalty before adding order-level recovery.');
+expect(array_sum(array_column($basketPricing['slices'], 'line_total_cents')) === 7854,
+    'Basket pricing slices must reconcile exactly to the PayFast customer total.');
+expect($basketPricing['recovery_cents'] === 554,
+    'Basket recovery must record the amount that is allocated across eligible item prices.');
+$bogoPricing = (new BasketPricingService())->calculate(
+    [$basketItems[0]],
+    5000,
+    Promotion::TYPE_BUY_ONE_GET_ONE,
+    [1],
+    [11 => 1],
+    0,
+    320,
+    200,
+    102
+);
+expect($bogoPricing['customer_total_cents'] === 5478,
+    'Basket recovery must calculate from the paid subtotal after BOGO free units are applied.');
+expect(array_sum(array_column($bogoPricing['slices'], 'line_total_cents')) === 5478,
+    'Free units must remain free while the paid basket absorbs allocated recovery.');
 $draftCommission = new CommissionConfiguration(status: 'draft', commission_rate_bps: 653);
 $activeCommission = new CommissionConfiguration(status: 'active', commission_rate_bps: 653);
 $pricing = new CommissionService();

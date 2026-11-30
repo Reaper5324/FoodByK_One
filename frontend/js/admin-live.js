@@ -499,9 +499,10 @@ const initializeAdminLive = async () => {
         records.slice(0, 5).forEach((order) => {
             const row = document.createElement("tr");
             const time = String(order.requested_window_start || "").match(/\d{2}:\d{2}/)?.[0] || "—";
+            const basketMode = order.pricing_mode === "basket_cost_recovery";
             const total = Math.max(0, Number(order.subtotal || 0) + Number(order.delivery_fee || 0)
-                - Number(order.locked_discount || 0) - Number(order.loyalty_points_redeemed || 0)
-                + Number(order.loyalty_points_refunded || 0));
+                - (basketMode ? 0 : Number(order.locked_discount || 0) + Number(order.loyalty_points_redeemed || 0)
+                    - Number(order.loyalty_points_refunded || 0)));
             [`#${order.id}`, order.customer_name || "Customer", order.fulfilment_type,
                 time, "R" + total.toFixed(2), "Pending"].forEach((value) => makeCell(row, value));
             const action = document.createElement("td");
@@ -756,7 +757,9 @@ const initializeAdminLive = async () => {
             const price = document.createElement("p");
             price.className = "menu-price";
             price.textContent = role === "admin"
-                ? `Base R${Number(product.base_price).toFixed(2)} · Current R${Number(product.selling_price).toFixed(2)}`
+                ? (product.pricing_mode === "basket_cost_recovery"
+                    ? `Base R${Number(product.base_price).toFixed(2)} · Basket price varies by order`
+                    : `Base R${Number(product.base_price).toFixed(2)} · Current R${Number(product.selling_price).toFixed(2)}`)
                 : `R${Number(product.price).toFixed(2)}`;
             if (role === "admin" && product.commission_status !== "active"
                 && Number(product.proposed_selling_price) !== Number(product.selling_price)) {
@@ -805,7 +808,7 @@ const initializeAdminLive = async () => {
             const products = Array.isArray(productsResult.data) ? productsResult.data : [];
             promotionProducts.replaceChildren(...products
                 .filter((product) => product.status === "active")
-                .map((product) => new Option(`${product.name} · ${money(product.selling_price)}`, String(product.id))));
+                .map((product) => new Option(`${product.name} · ${money(product.selling_price ?? product.base_price)}`, String(product.id))));
         }
         const body = document.getElementById("promotionTableBody");
         if (!body) return;
@@ -1137,9 +1140,10 @@ const initializeAdminLive = async () => {
             makeCell(row, String(order.fulfilment_type || "").replaceAll("_", " "));
             makeCell(row, displayOrderDate(order.placed_at_local || order.created_at));
             makeCell(row, requested ? new Date(requested).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "—");
+            const basketMode = order.pricing_mode === "basket_cost_recovery";
             const total = order.total ?? Math.max(0, Number(order.subtotal || 0) + Number(order.delivery_fee || 0)
-                - Number(order.locked_discount || 0) - Number(order.loyalty_points_redeemed || 0)
-                + Number(order.loyalty_points_refunded || 0));
+                - (basketMode ? 0 : Number(order.locked_discount || 0) + Number(order.loyalty_points_redeemed || 0)
+                    - Number(order.loyalty_points_refunded || 0)));
             makeCell(row, "R" + Number(total).toFixed(2));
             const statusCell = document.createElement("td");
             const statusLabel = document.createElement("span");
@@ -1397,12 +1401,17 @@ const initializeAdminLive = async () => {
         setText("modalAddress", addressText);
         renderOrderPromotion(data.promotion);
         renderOrderItems(data.items || order.items || []);
+        const basketMode = order.pricing_mode === "basket_cost_recovery";
+        const subtotalLabel = document.getElementById("modalSubtotal")?.closest(".order-total-row")?.querySelector("span");
+        if (subtotalLabel) subtotalLabel.textContent = basketMode ? "Basket-priced item total" : "Subtotal";
+        const discountRow = document.getElementById("modalDiscount")?.closest(".order-total-row");
+        if (discountRow) discountRow.hidden = basketMode;
         setText("modalSubtotal", money(order.subtotal));
         setText("modalDiscount", money(order.locked_discount));
         setText("modalDeliveryFee", money(order.delivery_fee));
         setText("modalTotal", money(data.total ?? Math.max(0, Number(order.subtotal || 0) + Number(order.delivery_fee || 0)
-            - Number(order.locked_discount || 0) - Number(order.loyalty_points_redeemed || 0)
-            + Number(order.loyalty_points_refunded || 0))));
+            - (basketMode ? 0 : Number(order.locked_discount || 0) + Number(order.loyalty_points_redeemed || 0)
+                - Number(order.loyalty_points_refunded || 0))));
         setText("modalNotes", order.customer_notes || order.special_instructions || order.notes || "None");
         const refundSection = document.getElementById("refundSection");
         const payment = data.payment || {};
@@ -1495,7 +1504,7 @@ const initializeAdminLive = async () => {
         const title = document.createElement("h4");
         title.textContent = "Menu commission";
         const description = document.createElement("p");
-        description.textContent = "Set the percentage included in every menu item price. Customer prices, carts, orders and payments use this server-calculated amount.";
+        description.textContent = "Choose whether prices use a fixed per-item percentage or recover estimated order costs across each basket.";
         titleWrap.append(title, description);
         header.append(iconBox, titleWrap);
         card.appendChild(header);
@@ -1512,10 +1521,13 @@ const initializeAdminLive = async () => {
         const config = configResult.data;
         const state = document.createElement("p");
         state.className = "commission-state";
-        state.textContent = `Commission is ${config.enabled ? "enabled" : "disabled"} at ${config.commission_rate_percent}%. ${config.enabled ? "The selling price is calculated from each item's saved base price." : "Customers currently see each item's base price."}`;
+        const basketMode = config.pricing_mode === "basket_cost_recovery";
+        state.textContent = basketMode
+            ? `Basket cost recovery is ${config.enabled ? "enabled" : "disabled"}. ${config.enabled ? "A server-calculated recovery amount is allocated across discounted basket items; it is not shown as a separate fee." : "Customers currently see menu starting prices without basket recovery."}`
+            : `Flat item commission is ${config.enabled ? "enabled" : "disabled"} at ${config.commission_rate_percent}%. ${config.enabled ? "The selling price is calculated from each item's saved base price." : "Customers currently see each item's base price."}`;
         card.appendChild(state);
         const explanation = document.createElement("p");
-        explanation.textContent = "Example: a R50.00 base price at 10% commission is displayed and charged as R55.00. The commission is not a separate checkout fee. Commission changes recalculate from the original base price, not from the previous selling price.";
+        explanation.textContent = "Flat mode example: a R50.00 base price at 10% is displayed and charged as R55.00. Basket mode calculates (discounted food subtotal + fixed PayFast fee + WhatsApp cost) ÷ (1 − PayFast rate), then allocates the recovery across eligible items in cents. Discounts are applied before recovery, and no separate customer-facing recovery fee is added.";
         card.appendChild(explanation);
 
         const form = document.createElement("form");
@@ -1552,6 +1564,28 @@ const initializeAdminLive = async () => {
         revision.name = "expected_revision";
         revision.value = String(config.revision);
         form.appendChild(revision);
+        const modeField = document.createElement("div");
+        modeField.className = "fld";
+        const modeLabel = document.createElement("label");
+        modeLabel.htmlFor = "commission-pricing-mode";
+        modeLabel.textContent = "Pricing method";
+        const modeSelect = document.createElement("select");
+        modeSelect.id = "commission-pricing-mode";
+        modeSelect.name = "pricing_mode";
+        [
+            ["flat_commission", "Flat percentage per menu item"],
+            ["basket_cost_recovery", "Basket-level operating-cost recovery"]
+        ].forEach(([value, label]) => {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            modeSelect.appendChild(option);
+        });
+        modeSelect.value = config.pricing_mode || "flat_commission";
+        const modeHelp = document.createElement("small");
+        modeHelp.textContent = "Switching methods changes new cart and checkout prices immediately. Existing orders keep their saved totals.";
+        modeField.append(modeLabel, modeSelect, modeHelp);
+        grid.appendChild(modeField);
         addField("commission_rate_percent", "Commission percentage (%)", config.commission_rate_percent, {
             min: 0,
             max: 99.99,
@@ -1582,9 +1616,9 @@ const initializeAdminLive = async () => {
         const enabledText = document.createElement("span");
         enabledText.className = "row-t";
         const enabledTitle = document.createElement("b");
-        enabledTitle.textContent = "Enable commission pricing";
+        enabledTitle.textContent = "Enable selected pricing method";
         const enabledHelp = document.createElement("small");
-        enabledHelp.textContent = "When disabled, item prices use their saved base prices.";
+        enabledHelp.textContent = "When disabled, customers pay menu base prices without an added recovery amount.";
         enabledText.append(enabledTitle, enabledHelp);
         const enabledSwitch = document.createElement("span");
         enabledSwitch.className = "sw";
@@ -1598,9 +1632,17 @@ const initializeAdminLive = async () => {
         enabledSwitch.append(enabledInput, switchTrack);
         enabledRow.append(enabledText, enabledSwitch);
         form.appendChild(enabledRow);
+        const moneyForAdmin = (value) => `R${Number(value || 0).toFixed(2)}`;
         const calculated = document.createElement("p");
         calculated.className = "commission-rate";
-        calculated.textContent = `Configured item-price uplift: ${config.commission_rate_percent}% (${config.commission_rate_bps} basis points)`;
+        calculated.textContent = basketMode
+            ? `Basket recovery assumptions: PayFast ${config.payfast_percent}% + fixed ${moneyForAdmin(config.payfast_fixed_fee)}; WhatsApp ${moneyForAdmin(config.whatsapp_per_order)} per order.`
+            : `Configured item-price uplift: ${config.commission_rate_percent}% (${config.commission_rate_bps} basis points)`;
+        modeSelect.addEventListener("change", () => {
+            calculated.textContent = modeSelect.value === "basket_cost_recovery"
+                ? `Basket recovery assumptions: PayFast ${config.payfast_percent}% + fixed ${moneyForAdmin(form.elements.namedItem("payfast_fixed_fee").value)}; WhatsApp ${moneyForAdmin(form.elements.namedItem("whatsapp_per_order").value)} per order.`
+                : `Configured item-price uplift: ${form.elements.namedItem("commission_rate_percent").value}% (${Math.round(Number(form.elements.namedItem("commission_rate_percent").value || 0) * 100)} basis points)`;
+        });
         const save = document.createElement("button");
         save.type = "submit";
         save.className = "ghost";
@@ -1609,29 +1651,26 @@ const initializeAdminLive = async () => {
         card.appendChild(form);
 
         const examplesHeading = document.createElement("h5");
-        examplesHeading.textContent = "Price examples from the configured percentage";
+        examplesHeading.textContent = basketMode ? "Basket recovery examples" : "Price examples from the configured percentage";
         card.appendChild(examplesHeading);
         const examples = document.createElement("ul");
-        (config.proposed_price_examples || []).forEach((example) => {
+        const exampleRows = basketMode
+            ? (config.basket_recovery_examples || []).map((example) => ({
+                base: example.base_subtotal,
+                customer: example.customer_total
+            }))
+            : (config.proposed_price_examples || []).map((example) => ({
+                base: example.base_price,
+                customer: example.proposed_selling_price
+            }));
+        exampleRows.forEach((example) => {
             const item = document.createElement("li");
-            item.textContent = `Base R${example.base_price} → proposed R${example.proposed_selling_price}`;
+            item.textContent = basketMode
+                ? `Discounted basket R${example.base} → customer total R${example.customer}`
+                : `Base R${example.base} → customer price R${example.customer}`;
             examples.appendChild(item);
         });
         card.appendChild(examples);
-
-        const illustration = config.cost_recovery_illustration;
-        if (illustration) {
-            const explanation = document.createElement("p");
-            explanation.textContent = `Separate basket-level illustration—not the flat item-price algorithm: ${illustration.formula}`;
-            card.appendChild(explanation);
-            const illustrationList = document.createElement("ul");
-            (illustration.examples || []).forEach((example) => {
-                const item = document.createElement("li");
-                item.textContent = `Basket R${example.reference_subtotal} → illustrative total R${example.illustrative_total}`;
-                illustrationList.appendChild(item);
-            });
-            card.appendChild(illustrationList);
-        }
 
         const historyHeading = document.createElement("h5");
         historyHeading.textContent = "Recent configuration history";
@@ -1679,7 +1718,7 @@ const initializeAdminLive = async () => {
             const financials = financialsResult.data;
             const money = (value) => `R${Number(value || 0).toFixed(2)}`;
             const summary = document.createElement("p");
-            summary.textContent = `${financials.paid_orders} paid orders · Customer order value ${money(financials.customer_order_value)} · Restaurant base-price value ${money(financials.restaurant_base_value)} · Gross item commission before discounts ${money(financials.commission_gross)}`;
+            summary.textContent = `${financials.paid_orders} paid orders · Customer order value ${money(financials.customer_order_value)} · Restaurant base-price value ${money(financials.restaurant_base_value)} · Gross commission / basket recovery before costs ${money(financials.commission_gross)}`;
             card.appendChild(summary);
             const costs = document.createElement("p");
             costs.textContent = `PayFast fees reported: ${money(financials.payfast_fees_reported)} · Fee estimates: ${money(financials.payfast_fees_estimated)} · WhatsApp cost estimate: ${money(financials.whatsapp_cost_estimate)} · Email cost estimate: ${money(financials.email_cost_estimate)}`;
@@ -1690,7 +1729,9 @@ const initializeAdminLive = async () => {
             const itemList = document.createElement("ul");
             (financials.commission_by_item || []).forEach((entry) => {
                 const item = document.createElement("li");
-                item.textContent = `${entry.product_name} · ${Number(entry.commission_rate_bps) / 100}% · base ${money(entry.restaurant_base_value)} · gross commission before discounts ${money(entry.commission_gross)}`;
+                const recoveryLabel = entry.pricing_mode === "basket_cost_recovery" ? "allocated recovery" : "gross commission";
+                const rateLabel = entry.pricing_mode === "basket_cost_recovery" ? "basket mode" : `${Number(entry.commission_rate_bps) / 100}%`;
+                item.textContent = `${entry.product_name} · ${rateLabel} · base ${money(entry.restaurant_base_value)} · ${recoveryLabel} ${money(entry.commission_gross)}`;
                 itemList.appendChild(item);
             });
             if (!itemList.childElementCount) {
@@ -1707,7 +1748,8 @@ const initializeAdminLive = async () => {
                 const item = document.createElement("li");
                 const rate = Number(entry.commission_rate_bps || 0) / 100;
                 const payfastCost = entry.payfast_fee_reported ?? entry.payfast_fee_estimate;
-                item.textContent = `Order #${entry.id} · ${entry.payment_status || "unpaid"} · ${rate}% · base ${money(entry.base_subtotal)} · gross item commission before discounts ${money(entry.commission_gross_amount)} · customer total ${money(entry.customer_order_value)} · PayFast cost ${money(payfastCost)} · WhatsApp ${money(entry.commission_whatsapp_cost_estimate)} · Email ${money(entry.commission_email_cost_estimate)}`;
+                const pricingLabel = entry.pricing_mode === "basket_cost_recovery" ? "basket recovery" : `${rate}% item commission`;
+                item.textContent = `Order #${entry.id} · ${entry.payment_status || "unpaid"} · ${pricingLabel} · base ${money(entry.base_subtotal)} · gross recovery / commission ${money(entry.commission_gross_amount)} · customer total ${money(entry.customer_order_value)} · PayFast cost ${money(payfastCost)} · WhatsApp ${money(entry.commission_whatsapp_cost_estimate)} · Email ${money(entry.commission_email_cost_estimate)}`;
                 orderList.appendChild(item);
             });
             if (!orderList.childElementCount) {
@@ -2383,6 +2425,7 @@ const initializeAdminLive = async () => {
             }
             const body = {
                 expected_revision: Number(form.elements.namedItem("expected_revision").value),
+                pricing_mode: form.elements.namedItem("pricing_mode").value,
                 commission_rate_bps: Math.round(percent * 100),
                 enabled: form.elements.namedItem("enabled").checked,
                 reference_base_subtotal: form.elements.namedItem("reference_base_subtotal").value,

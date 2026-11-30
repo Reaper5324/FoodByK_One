@@ -167,8 +167,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const promotionLabel = promotionCode
             ? `Promotion ${promotionCode}${promotionTargets.length ? ` · ${promotionTargets.join(", ")}` : ""}`
             : "Promotion discount";
-        const priceRows = [["Subtotal", order.subtotal], [promotionLabel, -Number(order.locked_discount || 0)]];
-        if (rewardsUsed > 0) priceRows.push([`Loyalty points (${rewardsUsed.toFixed(2)})`, -rewardsUsed]);
+        const basketMode = order.pricing_mode === "basket_cost_recovery";
+        const priceRows = basketMode
+            ? [["Basket-priced item total", order.subtotal]]
+            : [["Subtotal", order.subtotal], [promotionLabel, -Number(order.locked_discount || 0)]];
+        if (!basketMode && rewardsUsed > 0) priceRows.push([`Loyalty points (${rewardsUsed.toFixed(2)})`, -rewardsUsed]);
         priceRows.push(["Delivery fee", order.delivery_fee]);
         priceRows.forEach(([label, amount]) => {
             const row = element("div", "order-summary-row");
@@ -176,8 +179,14 @@ document.addEventListener("DOMContentLoaded", () => {
             side.appendChild(row);
         });
         const total = element("div", "order-summary-row order-summary-total");
-        total.append(element("strong", "", "Total"), element("strong", "", money(Math.max(0, Number(order.subtotal || 0) + Number(order.delivery_fee || 0) - Number(order.locked_discount || 0) - rewardsUsed))));
+        const orderTotal = basketMode
+            ? Number(order.subtotal || 0) + Number(order.delivery_fee || 0)
+            : Number(order.subtotal || 0) + Number(order.delivery_fee || 0) - Number(order.locked_discount || 0) - rewardsUsed;
+        total.append(element("strong", "", "Total"), element("strong", "", money(Math.max(0, orderTotal))));
         side.appendChild(total);
+        if (basketMode) {
+            side.appendChild(element("p", "order-muted", "Basket discounts and order-processing cost recovery are included in the item prices. No separate recovery fee was charged."));
+        }
         const meta = element("div", "order-meta");
         const fulfilment = element("div");
         fulfilment.append(element("strong", "", order.fulfilment_type === "delivery" ? "Delivery" : "Collection"), element("span", "", order.fulfilment_type === "delivery" ? (bundle.address?.raw_address || "Delivery address on file") : "Collect from Food by K"));

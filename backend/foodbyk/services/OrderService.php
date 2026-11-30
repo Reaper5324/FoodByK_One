@@ -382,8 +382,11 @@ class OrderService {
             "SELECT o.*, u.name AS customer_name, u.email AS customer_email,
                     p.status AS payment_status,
                     CONVERT_TZ(o.created_at, '+00:00', '+02:00') AS placed_at_local,
-                    GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
-                        - o.loyalty_points_redeemed + o.loyalty_points_refunded) AS total
+                    CASE WHEN o.pricing_mode = 'basket_cost_recovery'
+                        THEN GREATEST(0, o.subtotal + o.delivery_fee)
+                        ELSE GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
+                            - o.loyalty_points_redeemed + o.loyalty_points_refunded)
+                    END AS total
              FROM orders o
              JOIN users u ON u.id = o.customer_id
              JOIN payments p ON p.order_id = o.id" . $where . "
@@ -480,11 +483,14 @@ class OrderService {
                 status: Order::STATUS_SUBMITTED
             );
 
-            $subtotal = 0.0;
+            $basketPricingEnabled = $commissionConfiguration->status === 'active'
+                && $commissionConfiguration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY;
+            $cartSubtotalCents = 0;
             $baseSubtotalCents = 0;
             $commissionGrossCents = 0;
             $basePricesByProduct = [];
             $sellingPricesByProduct = [];
+            $lineItems = [];
             foreach ($cartItems as $cartItem) {
                 if ($cartItem->quantity > $cartSettings->max_item_quantity) {
                     throw new \Exception('A menu item quantity exceeds the limit of ' . $cartSettings->max_item_quantity . '. Reduce the quantity in your cart to continue.');
@@ -498,29 +504,30 @@ class OrderService {
                 $basePriceCents = CommissionService::moneyToCents($product->price);
                 if ($basePriceCents === null) throw new \Exception('A menu item has an invalid base price.');
                 $sellingPriceCents = $commissionService->sellingPriceCents($basePriceCents, $commissionConfiguration);
+                $customizationCents = $this->customizationTotalCents($cartItem);
+                if ($customizationCents === null) throw new \Exception('A menu item has an invalid customization price.');
+                $unitPriceCents = $sellingPriceCents + $customizationCents;
                 $basePricesByProduct[$product->id] = $basePriceCents;
                 $sellingPricesByProduct[$product->id] = $sellingPriceCents;
-                $subtotal += ($sellingPriceCents / 100 + $cartItem->getCustomizationTotal()) * $cartItem->quantity;
+                $cartSubtotalCents += $unitPriceCents * $cartItem->quantity;
                 $baseSubtotalCents += $basePriceCents * $cartItem->quantity;
                 $commissionGrossCents += ($sellingPriceCents - $basePriceCents) * $cartItem->quantity;
+                $lineItems[] = [
+                    'cart_item_id' => $cartItem->id,
+                    'product_id' => $product->id,
+                    'product_name' => $product->name,
+                    'quantity' => $cartItem->quantity,
+                    'unit_price' => $unitPriceCents / 100,
+                    'unit_price_cents' => $unitPriceCents,
+                    'base_unit_price_cents' => $basePriceCents,
+                    'customizations' => $cartItem->customizations,
+                ];
             }
-            $subtotal = round($subtotal, 2);
-            $order->setCommissionSnapshot(
-                $commissionConfiguration->revision,
-                $commissionConfiguration->status,
-                $commissionConfiguration->commission_rate_bps,
-                $baseSubtotalCents,
-                $commissionGrossCents,
-                $commissionConfiguration->whatsapp_per_order_cents,
-                $commissionConfiguration->payfast_percent_bps,
-                $commissionConfiguration->payfast_fixed_fee_cents,
-                $commissionConfiguration->source_label,
-                $commissionConfiguration->email_cost_cents
-            );
+            $cartSubtotal = $cartSubtotalCents / 100;
+            $subtotal = $cartSubtotal;
             if ($cartSettings->enforce_minimum_order && $subtotal < $cartSettings->minimum_order_amount) {
                 throw new \Exception('The minimum order is R' . number_format($cartSettings->minimum_order_amount, 2) . '. Add more items before placing your order.');
             }
-            $order->subtotal = round($subtotal, 2);
             $deliveryService = new DeliveryService();
             $eligibility = $deliveryService->checkEligibility($fulfilmentType, null);
             if (!$eligibility['success']) {
@@ -529,67 +536,145 @@ class OrderService {
 
             $order->delivery_fee = 0.0;
 
-            // Calculate promotion against paid quantities; BOGO fulfillment quantities are stored separately.
             $freeQuantitiesByCartItem = [];
+            $promotionType = '';
+            $targetProductIds = [];
+            $promotionDiscountCents = 0;
             if ($promotionCode) {
                 $promoResult = (new PromotionService())->validateAndCalculate(
                     $promotionCode,
-                    $subtotal,
-                    array_map(fn(CartItem $item) => [
-                        'cart_item_id' => $item->id,
-                        'product_id' => $item->product_id,
-                        'product_name' => $productsById[$item->product_id]->name,
-                        'quantity' => $item->quantity,
-                    'unit_price' => $sellingPricesByProduct[$item->product_id] / 100 + $item->getCustomizationTotal(),
-                    ], $cartItems),
+                    $cartSubtotal,
+                    $lineItems,
                     $order->delivery_fee
                 );
                 if (!$promoResult['success']) {
                     throw new \Exception('Invalid promotion: ' . $promoResult['error']);
                 }
-                $order->locked_discount = $promoResult['data']['discount'];
                 $order->promotion_id = $promoResult['data']['promotion_id'];
                 $freeQuantitiesByCartItem = $promoResult['data']['free_quantities_by_cart_item'] ?? [];
+                $promotionType = (string) $promoResult['data']['discount_type'];
+                $targetProductIds = array_map('intval', $promoResult['data']['target_product_ids'] ?? []);
+                $promotionDiscountCents = CommissionService::moneyToCents($promoResult['data']['discount']);
+                if ($promotionDiscountCents === null) throw new \Exception('Promotion returned an invalid currency amount.');
             }
+
+            $fulfillmentSubtotalCents = $cartSubtotalCents;
+            foreach ($lineItems as $item) {
+                $fulfillmentSubtotalCents += (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0)
+                    * $item['unit_price_cents'];
+            }
+            if ($promotionType === Promotion::TYPE_BUY_ONE_GET_ONE) {
+                $promotionDiscountCents = $fulfillmentSubtotalCents - $cartSubtotalCents;
+            }
+            $discountedSubtotalCents = max(0, $fulfillmentSubtotalCents - $promotionDiscountCents);
 
             $loyaltyService = new LoyaltyService();
             $redemption = $loyaltyService->previewRedemption(
                 $customerId,
                 $loyaltyPointsToRedeem,
-                max(0.0, $order->subtotal + $order->delivery_fee - $order->locked_discount)
+                $discountedSubtotalCents / 100
             );
             if (!$redemption['success']) throw new \Exception($redemption['error']);
             $pointsToRedeem = $redemption['data']['points_to_redeem'];
             $loyaltyDiscount = $redemption['data']['discount'];
-            $quoteItems = array_map(fn(CartItem $item) => [
-                'cart_item_id' => $item->id,
-                'product_id' => $item->product_id,
-                'product_name' => $productsById[$item->product_id]->name,
-                'quantity' => $item->quantity,
-                'unit_price' => $sellingPricesByProduct[$item->product_id] / 100 + $item->getCustomizationTotal(),
-                'base_unit_price' => $basePricesByProduct[$item->product_id] / 100,
-                'commission_unit_amount' => ($sellingPricesByProduct[$item->product_id] - $basePricesByProduct[$item->product_id]) / 100,
-                'customizations' => $item->customizations,
-            ], $cartItems);
+            $loyaltyDiscountCents = CommissionService::moneyToCents($loyaltyDiscount);
+            if ($loyaltyDiscountCents === null) throw new \Exception('Loyalty discount returned an invalid currency amount.');
+
+            $orderPricingMode = $basketPricingEnabled
+                ? BasketPricingService::MODE_BASKET_COST_RECOVERY
+                : BasketPricingService::MODE_FLAT_COMMISSION;
+            $basketPricing = null;
+            $dynamicOrderSlices = [];
+            if ($basketPricingEnabled) {
+                $basketPricing = (new BasketPricingService())->calculate(
+                    $lineItems,
+                    $promotionDiscountCents,
+                    $promotionType,
+                    $targetProductIds,
+                    $freeQuantitiesByCartItem,
+                    $loyaltyDiscountCents,
+                    $commissionConfiguration->payfast_percent_bps,
+                    $commissionConfiguration->payfast_fixed_fee_cents,
+                    $commissionConfiguration->whatsapp_per_order_cents
+                );
+                $baseSubtotalCents = $basketPricing['base_subtotal_cents'];
+                $commissionGrossCents = $basketPricing['recovery_cents'];
+                $subtotal = $basketPricing['customer_total_cents'] / 100;
+                $order->locked_discount = 0.0;
+                $order->subtotal = $subtotal;
+                $dynamicOrderSlices = $basketPricing['slices'];
+            } else {
+                $subtotal = $cartSubtotal;
+                $order->subtotal = $subtotal;
+                $order->locked_discount = $promotionDiscountCents / 100;
+            }
+
+            $quoteItems = $basketPricingEnabled
+                ? array_map(static fn(array $slice): array => [
+                    'cart_item_id' => $slice['cart_item_id'],
+                    'product_id' => $slice['product_id'],
+                    'product_name' => $slice['product_name'],
+                    'quantity' => $slice['quantity'],
+                    'free_quantity' => $slice['free_quantity'],
+                    'unit_price' => $slice['unit_price_cents'] / 100,
+                    'customizations' => $slice['customizations'],
+                ], $dynamicOrderSlices)
+                : array_map(static fn(array $item): array => [
+                    'cart_item_id' => $item['cart_item_id'],
+                    'product_id' => $item['product_id'],
+                    'product_name' => $item['product_name'],
+                    'quantity' => $item['quantity'],
+                    'unit_price' => $item['unit_price'],
+                    'base_unit_price' => $item['base_unit_price_cents'] / 100,
+                    'commission_unit_amount' => 0.0,
+                    'customizations' => $item['customizations'],
+                ], $lineItems);
+            $quoteDiscount = $basketPricingEnabled ? $promotionDiscountCents / 100 : $order->locked_discount;
+            $quoteSubtotal = $basketPricingEnabled
+                ? $order->subtotal
+                : ($fulfillmentSubtotalCents / 100);
+            $quoteFreeQuantities = $basketPricingEnabled ? [] : $freeQuantitiesByCartItem;
+            $quoteTotal = $basketPricingEnabled
+                ? $order->subtotal
+                : max(0.0, $order->subtotal + $order->delivery_fee - $order->locked_discount - $loyaltyDiscount);
             $currentQuoteFingerprint = CheckoutQuote::fingerprint(
                 $customerId,
                 $fulfilmentType,
                 null,
                 $quoteItems,
-                $freeQuantitiesByCartItem,
-                $order->subtotal,
+                $quoteFreeQuantities,
+                $quoteSubtotal,
                 $order->delivery_fee,
                 $order->promotion_id,
-                $order->locked_discount,
+                $quoteDiscount,
                 $pointsToRedeem,
                 $loyaltyDiscount,
-                max(0.0, $order->subtotal + $order->delivery_fee - $order->locked_discount - $loyaltyDiscount),
+                $quoteTotal,
                 $commissionConfiguration->revision
             );
             if (preg_match('/^[a-f0-9]{64}$/D', $quoteFingerprint) !== 1
                 || !hash_equals($currentQuoteFingerprint, $quoteFingerprint)) {
                 throw new \Exception('Checkout details changed after your review. Please review the updated total and continue.');
             }
+
+            $order->setCommissionSnapshot(
+                $commissionConfiguration->revision,
+                $commissionConfiguration->status,
+                $basketPricingEnabled ? 0 : $commissionConfiguration->commission_rate_bps,
+                $baseSubtotalCents,
+                $commissionGrossCents,
+                $commissionConfiguration->whatsapp_per_order_cents,
+                $commissionConfiguration->payfast_percent_bps,
+                $commissionConfiguration->payfast_fixed_fee_cents,
+                $commissionConfiguration->source_label,
+                $commissionConfiguration->email_cost_cents,
+                $orderPricingMode,
+                $basketPricing['algorithm_version'] ?? null,
+                $basketPricing['discounted_subtotal_cents'] ?? null,
+                $basketPricing ? $promotionDiscountCents : 0,
+                $basketPricing ? $loyaltyDiscountCents : 0
+            );
+
             if ($pointsToRedeem > 0) {
                 $redeemResult = $loyaltyService->redeemPoints($customerId, $pointsToRedeem);
                 if (!$redeemResult['success']) throw new \Exception($redeemResult['error']);
@@ -618,26 +703,51 @@ class OrderService {
                 throw new \Exception('Unable to create payment record.');
             }
 
-            foreach ($cartItems as $cartItem) {
-                $product = $productsById[$cartItem->product_id];
-                $orderItem = new OrderItem(
-                    product_name: $product->name,
-                    order_id: $order->id,
-                    product_id: $cartItem->product_id,
-                    quantity: $cartItem->quantity + (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0),
-                    free_quantity: (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0),
-                    unit_price: $sellingPricesByProduct[$cartItem->product_id] / 100 + $cartItem->getCustomizationTotal(),
-                    customization_json: $cartItem->customization_json
-                );
-                $basePriceCents = $basePricesByProduct[$cartItem->product_id];
-                $sellingPriceCents = $sellingPricesByProduct[$cartItem->product_id];
-                $orderItem->setCommissionSnapshot(
-                    $basePriceCents,
-                    $sellingPriceCents - $basePriceCents,
-                    $commissionConfiguration->commission_rate_bps
-                );
-                if (!$orderItem->save()) {
-                    throw new \Exception('Unable to save order items.');
+            if ($basketPricingEnabled) {
+                foreach ($dynamicOrderSlices as $slice) {
+                    $quantity = (int) $slice['quantity'];
+                    $basePriceCents = (int) $slice['base_unit_price_cents'];
+                    $recoveryUnitCents = (int) $slice['recovery_unit_cents'];
+                    $orderItem = new OrderItem(
+                        product_name: (string) $slice['product_name'],
+                        order_id: $order->id,
+                        product_id: (int) $slice['product_id'],
+                        quantity: $quantity,
+                        free_quantity: (int) $slice['free_quantity'],
+                        unit_price: (int) $slice['unit_price_cents'] / 100,
+                        customization_json: json_encode($slice['customizations'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
+                    );
+                    $orderItem->setCommissionSnapshot($basePriceCents, $recoveryUnitCents, 0);
+                    $orderItem->setBasketPricingSnapshot(
+                        (int) $slice['base_unit_price_cents'] * $quantity,
+                        ((int) $slice['promotion_discount_unit_cents'] + (int) $slice['loyalty_discount_unit_cents']) * $quantity,
+                        (int) $slice['discounted_unit_price_cents'] * $quantity,
+                        $recoveryUnitCents,
+                        (int) $slice['recovery_unit_cents'] * $quantity,
+                        (int) $slice['unit_price_cents'] * $quantity
+                    );
+                    if (!$orderItem->save()) throw new \Exception('Unable to save basket-priced order items.');
+                }
+            } else {
+                foreach ($cartItems as $cartItem) {
+                    $product = $productsById[$cartItem->product_id];
+                    $orderItem = new OrderItem(
+                        product_name: $product->name,
+                        order_id: $order->id,
+                        product_id: $cartItem->product_id,
+                        quantity: $cartItem->quantity + (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0),
+                        free_quantity: (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0),
+                        unit_price: $sellingPricesByProduct[$cartItem->product_id] / 100 + $cartItem->getCustomizationTotal(),
+                        customization_json: $cartItem->customization_json
+                    );
+                    $basePriceCents = $basePricesByProduct[$cartItem->product_id];
+                    $sellingPriceCents = $sellingPricesByProduct[$cartItem->product_id];
+                    $orderItem->setCommissionSnapshot(
+                        $basePriceCents,
+                        $sellingPriceCents - $basePriceCents,
+                        $commissionConfiguration->commission_rate_bps
+                    );
+                    if (!$orderItem->save()) throw new \Exception('Unable to save order items.');
                 }
             }
 
@@ -842,6 +952,9 @@ class OrderService {
                     fn(array $item) => $item['product_id'] ?? 0,
                     $adjustedItems
                 ), true);
+                if ($order->usesBasketCostRecovery()) {
+                    $this->repriceBasketAdjustedOrder($order, $adjustedItems, $adjustedProductsById);
+                } else {
                 foreach ($order->getItems() as $item) {
                     $item->delete();
                 }
@@ -911,6 +1024,7 @@ class OrderService {
                 $redemptionRefund = (new LoyaltyService())->refundExcessOrderRedemption($order);
                 if (!$redemptionRefund['success']) {
                     throw new \Exception('Unable to update the rewards discount for the adjusted order.');
+                }
                 }
             }
 
@@ -992,6 +1106,152 @@ $payment = $order->getPayment();
 
     public function refreshRefundStatus(int $orderId): array {
         return (new PaymentService())->refreshRefundStatus($orderId);
+    }
+
+    private function repriceBasketAdjustedOrder(Order $order, array $adjustedItems, array $productsById): void {
+        $promotion = $order->promotion_id ? Promotion::findById($order->promotion_id) : null;
+        if ($promotion) Promotion::attachTargets([$promotion]);
+        $promotionActive = $promotion !== null && $promotion->isActiveAt();
+        if ($promotionActive && $promotion->discount_type === Promotion::TYPE_BUY_ONE_GET_ONE
+            && count($promotion->target_product_ids) !== 1) {
+            throw new RuntimeException('This buy-one-get-one offer must target exactly one menu item before the order can be adjusted.');
+        }
+
+        $lineItems = [];
+        $freeQuantities = [];
+        $temporaryItems = [];
+        $originalSubtotalCents = 0;
+        foreach (array_values($adjustedItems) as $index => $adjustment) {
+            $productId = (int) $adjustment['product_id'];
+            $product = $productsById[$productId] ?? null;
+            if (!$product || $product->status !== Product::STATUS_ACTIVE || !$product->is_available) {
+                throw new RuntimeException('Adjusted product is unavailable.');
+            }
+            $quantity = (int) $adjustment['quantity'];
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) throw new RuntimeException('An adjusted menu item has an invalid base price.');
+            $customizations = $adjustment['customizations'] ?? [];
+            $customizationCents = 0;
+            foreach ($customizations as $customization) {
+                $priceCents = CommissionService::moneyToCents($customization['price_delta'] ?? null);
+                if ($priceCents === null) throw new RuntimeException('An adjusted item has an invalid customization price.');
+                $customizationCents += $priceCents;
+            }
+            $unitPriceCents = $basePriceCents + $customizationCents;
+            $freeQuantity = $promotionActive
+                && $promotion->discount_type === Promotion::TYPE_BUY_ONE_GET_ONE
+                && (int) $promotion->target_product_ids[0] === $productId
+                    ? intdiv($quantity, 2)
+                    : 0;
+            $cartItemId = $index + 1;
+            $lineItems[] = [
+                'cart_item_id' => $cartItemId,
+                'product_id' => $productId,
+                'product_name' => $product->name,
+                'quantity' => $quantity - $freeQuantity,
+                'unit_price' => $unitPriceCents / 100,
+                'unit_price_cents' => $unitPriceCents,
+                'base_unit_price_cents' => $basePriceCents,
+                'customizations' => $customizations,
+            ];
+            if ($freeQuantity > 0) $freeQuantities[$cartItemId] = $freeQuantity;
+            $originalSubtotalCents += $unitPriceCents * $quantity;
+            $temporaryItems[] = [
+                'product' => $product,
+                'quantity' => $quantity,
+                'free_quantity' => $freeQuantity,
+                'base_price_cents' => $basePriceCents,
+                'unit_price_cents' => $unitPriceCents,
+                'customizations' => $customizations,
+            ];
+        }
+
+        $promotionDiscountCents = 0;
+        $promotionType = '';
+        $targetProductIds = [];
+        if ($promotionActive) {
+            $promotionType = $promotion->discount_type;
+            $targetProductIds = array_map('intval', $promotion->target_product_ids);
+            if ($promotionType === Promotion::TYPE_BUY_ONE_GET_ONE) {
+                foreach ($lineItems as $lineItem) {
+                    $promotionDiscountCents += (int) ($freeQuantities[$lineItem['cart_item_id']] ?? 0)
+                        * $lineItem['unit_price_cents'];
+                }
+            } elseif ($promotionType !== Promotion::TYPE_FREE_DELIVERY) {
+                $discount = $promotion->calculateDiscount(
+                    $originalSubtotalCents / 100,
+                    $lineItems,
+                    $order->delivery_fee
+                );
+                $promotionDiscountCents = CommissionService::moneyToCents($discount);
+                if ($promotionDiscountCents === null) throw new RuntimeException('Promotion returned an invalid currency amount.');
+            }
+        }
+
+        $order->subtotal = $originalSubtotalCents / 100;
+        $order->locked_discount = $promotionDiscountCents / 100;
+        $redemptionRefund = (new LoyaltyService())->refundExcessOrderRedemption($order);
+        if (!$redemptionRefund['success']) {
+            throw new RuntimeException('Unable to update the rewards discount for the adjusted order.');
+        }
+        $appliedPoints = max(0.0, $order->loyalty_points_redeemed - $order->loyalty_points_refunded);
+        $loyaltyEstimate = (new LoyaltyService())->estimateDiscount($appliedPoints);
+        if (!$loyaltyEstimate['success']) throw new RuntimeException($loyaltyEstimate['error']);
+        $loyaltyDiscountCents = CommissionService::moneyToCents($loyaltyEstimate['data']['discount']);
+        if ($loyaltyDiscountCents === null) throw new RuntimeException('Loyalty discount returned an invalid currency amount.');
+
+        $assumptions = $order->basketPricingAssumptions();
+        $pricing = (new BasketPricingService())->calculate(
+            $lineItems,
+            $promotionDiscountCents,
+            $promotionType,
+            $targetProductIds,
+            $freeQuantities,
+            $loyaltyDiscountCents,
+            (int) $assumptions['payfast_percent_bps'],
+            (int) $assumptions['payfast_fixed_fee_cents'],
+            (int) $assumptions['whatsapp_cost_cents']
+        );
+
+        foreach ($order->getItems() as $oldItem) {
+            if (!$oldItem->delete()) throw new RuntimeException('Unable to replace adjusted order items.');
+        }
+        $slicesByCartItem = [];
+        foreach ($pricing['slices'] as $slice) $slicesByCartItem[$slice['cart_item_id']][] = $slice;
+        foreach ($temporaryItems as $index => $itemData) {
+            foreach ($slicesByCartItem[$index + 1] ?? [] as $slice) {
+                $quantity = (int) $slice['quantity'];
+                $recoveryUnitCents = (int) $slice['recovery_unit_cents'];
+                $orderItem = new OrderItem(
+                    product_name: $itemData['product']->name,
+                    order_id: $order->id,
+                    product_id: $itemData['product']->id,
+                    quantity: $quantity,
+                    free_quantity: (int) $slice['free_quantity'],
+                    unit_price: (int) $slice['unit_price_cents'] / 100,
+                    customization_json: json_encode($itemData['customizations'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
+                );
+                $orderItem->setCommissionSnapshot((int) $slice['base_unit_price_cents'], $recoveryUnitCents, 0);
+                $orderItem->setBasketPricingSnapshot(
+                    (int) $slice['base_unit_price_cents'] * $quantity,
+                    ((int) $slice['promotion_discount_unit_cents'] + (int) $slice['loyalty_discount_unit_cents']) * $quantity,
+                    (int) $slice['discounted_unit_price_cents'] * $quantity,
+                    $recoveryUnitCents,
+                    $recoveryUnitCents * $quantity,
+                    (int) $slice['unit_price_cents'] * $quantity
+                );
+                if (!$orderItem->save()) throw new RuntimeException('Unable to save basket-priced adjusted items.');
+            }
+        }
+        $order->subtotal = $pricing['customer_total_cents'] / 100;
+        $order->locked_discount = 0.0;
+        $order->updateBasketPricingTotals(
+            $pricing['base_subtotal_cents'],
+            $pricing['recovery_cents'],
+            $pricing['discounted_subtotal_cents'],
+            $promotionDiscountCents,
+            $pricing['loyalty_discount_cents']
+        );
     }
 
     /** Attach current menu images without replacing the saved order-item snapshot. */

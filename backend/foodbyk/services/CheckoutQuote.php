@@ -32,7 +32,8 @@ final class CheckoutQuote {
                 'product_id' => (int) $item['product_id'],
                 'product_name' => (string) $item['product_name'],
                 'quantity' => (int) $item['quantity'],
-                'free_quantity' => (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0),
+                'free_quantity' => (int) ($item['free_quantity']
+                    ?? $freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0),
                 'unit_price' => round((float) $item['unit_price'], 2),
                 'customizations' => $customizations,
             ];

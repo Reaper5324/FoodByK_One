@@ -29,6 +29,7 @@ test('admin configures an enabled menu commission using backend-derived price ex
   let configuration = {
     revision: 1,
     status: 'draft',
+    pricing_mode: 'flat_commission',
     enabled: false,
     commission_rate_bps: 653,
     commission_rate_percent: '6.53',
@@ -45,14 +46,11 @@ test('admin configures an enabled menu commission using backend-derived price ex
       { base_price: '150.00', proposed_selling_price: '159.80' },
       { base_price: '250.00', proposed_selling_price: '266.33' },
     ],
-    cost_recovery_illustration: {
-      formula: '(P + R3.02) / 0.968',
-      examples: [
-        { reference_subtotal: '97.00', illustrative_total: '103.33' },
-        { reference_subtotal: '150.00', illustrative_total: '158.08' },
-        { reference_subtotal: '250.00', illustrative_total: '261.38' },
-      ],
-    },
+    basket_recovery_examples: [
+      { base_subtotal: '80.00', customer_total: '85.77' },
+      { base_subtotal: '97.00', customer_total: '103.33' },
+      { base_subtotal: '530.00', customer_total: '550.64' },
+    ],
   };
   let submittedConfiguration;
 
@@ -96,6 +94,7 @@ test('admin configures an enabled menu commission using backend-derived price ex
         revision: configuration.revision + 1,
         enabled: submittedConfiguration.enabled,
         status: submittedConfiguration.enabled ? 'active' : 'draft',
+        pricing_mode: submittedConfiguration.pricing_mode,
         commission_rate_bps: submittedConfiguration.commission_rate_bps,
         commission_rate_percent: (submittedConfiguration.commission_rate_bps / 100).toFixed(2),
       };
@@ -135,10 +134,10 @@ test('admin configures an enabled menu commission using backend-derived price ex
 
   await page.goto('/admin/settings.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#settings-commission')).toBeVisible();
-  await expect(page.locator('#settings-commission')).toContainText('Commission is disabled');
-  await expect(page.locator('#settings-commission')).toContainText('not verified');
+  await expect(page.locator('#settings-commission')).toContainText('Flat item commission is disabled');
+  await expect(page.locator('#settings-commission')).toContainText('actual fees vary');
   await expect(page.locator('#settings-commission')).toContainText('Base R150.00 → proposed R159.80');
-  await expect(page.locator('#settings-commission')).toContainText('Basket R150.00 → illustrative total R158.08');
+  await expect(page.locator('#settings-commission')).toContainText('Pricing method');
   await expect(page.locator('#commission-commission_rate_percent')).toHaveValue('6.53');
 
   await page.locator('#commission-commission_rate_percent').fill('10');
@@ -149,8 +148,16 @@ test('admin configures an enabled menu commission using backend-derived price ex
   expect(submittedConfiguration.enabled).toBe(true);
   expect(submittedConfiguration.payfast_percent_bps).toBe(320);
   expect(submittedConfiguration.email_cost).toBe('0.00');
+  expect(submittedConfiguration.pricing_mode).toBe('flat_commission');
   expect(submittedConfiguration.expected_revision).toBe(1);
   expect(submittedConfiguration.reason).toBe('Reconfirm launch estimates');
+
+  await page.locator('#commission-pricing-mode').selectOption('basket_cost_recovery');
+  await page.locator('#commission-reason').fill('Enable basket-level cost recovery');
+  await page.locator('#commissionConfigForm button[type="submit"]').click();
+  await expect.poll(() => submittedConfiguration?.pricing_mode).toBe('basket_cost_recovery');
+  await expect(page.locator('#settings-commission')).toContainText('Basket cost recovery is enabled');
+  await expect(page.locator('#settings-commission')).toContainText('Discounted basket R97.00 → customer total R103.33');
 });
 
 test('admin menu editor writes the base price and displays backend selling-price fields', async ({ page }) => {

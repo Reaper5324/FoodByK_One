@@ -339,9 +339,13 @@ class NotificationService {
         if ($order->delivery_fee > 0 || $order->isDelivery()) {
             $lines[] = 'Delivery fee: R' . number_format($order->delivery_fee, 2);
         }
-        if ($order->locked_discount > 0) $lines[] = 'Promotion discount: −R' . number_format($order->locked_discount, 2);
-        $loyaltyDiscount = max(0.0, $order->loyalty_points_redeemed - $order->loyalty_points_refunded);
-        if ($loyaltyDiscount > 0) $lines[] = 'Loyalty points used: −R' . number_format($loyaltyDiscount, 2);
+        if (!$order->usesBasketCostRecovery()) {
+            if ($order->locked_discount > 0) $lines[] = 'Promotion discount: −R' . number_format($order->locked_discount, 2);
+            $loyaltyDiscount = max(0.0, $order->loyalty_points_redeemed - $order->loyalty_points_refunded);
+            if ($loyaltyDiscount > 0) $lines[] = 'Loyalty points used: −R' . number_format($loyaltyDiscount, 2);
+        } elseif ($audience === 'customer') {
+            $lines[] = 'Basket discounts are included in the item prices shown above.';
+        }
         $lines[] = 'Order total: R' . number_format($order->total(), 2);
         $payment = $order->getPayment();
         if ($payment) $lines[] = 'Payment status: ' . ucfirst(str_replace('_', ' ', $payment->status));

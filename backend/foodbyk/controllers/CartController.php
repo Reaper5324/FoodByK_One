@@ -25,7 +25,11 @@ class CartController extends Controller {
     // Return the signed-in customer's cart.
 
     public function view(Request $request): Response {
-        return $this->respond((new CartService())->view($request->user()->id));
+        $promotionCode = $request->query['promotion_code'] ?? null;
+        if ($promotionCode !== null && !is_string($promotionCode)) {
+            return Response::error('Enter one valid promotion code.', 400);
+        }
+        return $this->respond((new CartService())->view($request->user()->id, $promotionCode));
     }
 
     // Change the quantity of a cart item.

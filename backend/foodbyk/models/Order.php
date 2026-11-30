@@ -13,6 +13,11 @@ private ?int $emailCostCentsSnapshot = null;
 private ?int $payfastPercentBpsSnapshot = null;
 private ?int $payfastFixedFeeCentsSnapshot = null;
 private ?string $commissionSourceSnapshot = null;
+private ?string $pricingModeSnapshot = null;
+private ?string $pricingAlgorithmVersionSnapshot = null;
+private ?int $discountedBaseSubtotalCentsSnapshot = null;
+private ?int $pricingPromotionDiscountCentsSnapshot = null;
+private ?int $pricingLoyaltyDiscountCentsSnapshot = null;
 
 const TYPE_COLLECTION = 'collection';
 const TYPE_DELIVERY   = 'delivery';
@@ -62,10 +67,14 @@ public function __construct(
     public float   $distance_km             = 0.0,
     public float   $delivery_fee            = 0.0,
     public ?string $created_at              = null,
-    public ?string $updated_at              = null
+    public ?string $updated_at              = null,
+    public ?string $pricing_mode            = null
 ) {}
 
 public function total(): float {
+    if ($this->pricingModeSnapshot === BasketPricingService::MODE_BASKET_COST_RECOVERY) {
+        return round(max(0.0, $this->subtotal + $this->delivery_fee), 2);
+    }
     $loyaltyDiscount = max(0.0, $this->loyalty_points_redeemed - $this->loyalty_points_refunded);
     return round(max(0.0, $this->subtotal + $this->delivery_fee - $this->locked_discount - $loyaltyDiscount), 2);
 }
@@ -80,7 +89,12 @@ public function setCommissionSnapshot(
     int $payfastPercentBps,
     int $payfastFixedFeeCents,
     string $source,
-    int $emailCostCents = 0
+    int $emailCostCents = 0,
+    string $pricingMode = BasketPricingService::MODE_FLAT_COMMISSION,
+    ?string $pricingAlgorithmVersion = null,
+    ?int $discountedBaseSubtotalCents = null,
+    int $pricingPromotionDiscountCents = 0,
+    int $pricingLoyaltyDiscountCents = 0
 ): void {
     $this->commissionConfigRevisionSnapshot = $configRevision;
     $this->commissionStatusSnapshot = $status;
@@ -92,6 +106,31 @@ public function setCommissionSnapshot(
     $this->payfastPercentBpsSnapshot = $payfastPercentBps;
     $this->payfastFixedFeeCentsSnapshot = $payfastFixedFeeCents;
     $this->commissionSourceSnapshot = $source;
+    $this->pricingModeSnapshot = $pricingMode;
+    $this->pricing_mode = $pricingMode;
+    $this->pricingAlgorithmVersionSnapshot = $pricingAlgorithmVersion;
+    $this->discountedBaseSubtotalCentsSnapshot = $discountedBaseSubtotalCents;
+    $this->pricingPromotionDiscountCentsSnapshot = $pricingPromotionDiscountCents;
+    $this->pricingLoyaltyDiscountCentsSnapshot = $pricingLoyaltyDiscountCents;
+}
+
+public function pricingModeSnapshot(): ?string {
+    return $this->pricingModeSnapshot;
+}
+
+public function usesBasketCostRecovery(): bool {
+    return $this->pricingModeSnapshot === BasketPricingService::MODE_BASKET_COST_RECOVERY;
+}
+
+public function basketPricingAssumptions(): array {
+    return [
+        'pricing_mode' => $this->pricingModeSnapshot ?? BasketPricingService::MODE_FLAT_COMMISSION,
+        'algorithm_version' => $this->pricingAlgorithmVersionSnapshot,
+        'payfast_percent_bps' => $this->payfastPercentBpsSnapshot ?? 0,
+        'payfast_fixed_fee_cents' => $this->payfastFixedFeeCentsSnapshot ?? 0,
+        'whatsapp_cost_cents' => $this->whatsappCostCentsSnapshot ?? 0,
+        'config_revision' => $this->commissionConfigRevisionSnapshot ?? 0,
+    ];
 }
 
 public function payfastCostAssumptions(): array {
@@ -109,6 +148,7 @@ public function commissionRateBpsSnapshot(): int {
 
 public function sellingPriceCentsForSnapshot(int $basePriceCents): int {
     if ($this->commissionStatusSnapshot !== 'active') return $basePriceCents;
+    if ($this->pricingModeSnapshot === BasketPricingService::MODE_BASKET_COST_RECOVERY) return $basePriceCents;
     return CommissionService::calculateSellingPriceCents(
         $basePriceCents,
         $this->commissionRateBpsSnapshot ?? 0
@@ -118,6 +158,24 @@ public function sellingPriceCentsForSnapshot(int $basePriceCents): int {
 public function updateCommissionTotals(int $baseSubtotalCents, int $commissionGrossCents): void {
     $this->baseSubtotalCentsSnapshot = $baseSubtotalCents;
     $this->commissionGrossCentsSnapshot = $commissionGrossCents;
+}
+
+public function updateBasketPricingTotals(
+    int $baseSubtotalCents,
+    int $recoveryCents,
+    int $discountedSubtotalCents,
+    int $promotionDiscountCents,
+    int $loyaltyDiscountCents
+): void {
+    if (!$this->usesBasketCostRecovery()) {
+        throw new LogicException('Basket pricing snapshots can only be updated for basket-priced orders.');
+    }
+    $this->baseSubtotalCentsSnapshot = $baseSubtotalCents;
+    $this->commissionGrossCentsSnapshot = $recoveryCents;
+    $this->discountedBaseSubtotalCentsSnapshot = $discountedSubtotalCents;
+    $this->pricingPromotionDiscountCentsSnapshot = $promotionDiscountCents;
+    $this->pricingLoyaltyDiscountCentsSnapshot = $loyaltyDiscountCents;
+    $this->pricing_mode = BasketPricingService::MODE_BASKET_COST_RECOVERY;
 }
 
 public function isDelivery(): bool {
@@ -220,9 +278,14 @@ protected function toArray(): array {
         'delivery_fee'            => $this->delivery_fee,
         'commission_config_revision' => $this->commissionConfigRevisionSnapshot,
         'commission_status'        => $this->commissionStatusSnapshot,
+        'pricing_mode'             => $this->pricingModeSnapshot,
+        'pricing_algorithm_version' => $this->pricingAlgorithmVersionSnapshot,
         'commission_rate_bps'      => $this->commissionRateBpsSnapshot,
         'base_subtotal'            => $this->baseSubtotalCentsSnapshot === null ? null : CommissionService::formatCents($this->baseSubtotalCentsSnapshot),
+        'discounted_base_subtotal' => $this->discountedBaseSubtotalCentsSnapshot === null ? null : CommissionService::formatCents($this->discountedBaseSubtotalCentsSnapshot),
         'commission_gross_amount'  => $this->commissionGrossCentsSnapshot === null ? null : CommissionService::formatCents($this->commissionGrossCentsSnapshot),
+        'pricing_promotion_discount' => $this->pricingPromotionDiscountCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingPromotionDiscountCentsSnapshot),
+        'pricing_loyalty_discount' => $this->pricingLoyaltyDiscountCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingLoyaltyDiscountCentsSnapshot),
         'commission_whatsapp_cost_estimate' => $this->whatsappCostCentsSnapshot === null ? null : CommissionService::formatCents($this->whatsappCostCentsSnapshot),
         'commission_email_cost_estimate' => $this->emailCostCentsSnapshot === null ? null : CommissionService::formatCents($this->emailCostCentsSnapshot),
         'commission_payfast_percent_bps' => $this->payfastPercentBpsSnapshot,
@@ -255,9 +318,15 @@ protected static function fromRow(array $row): static {
     $o->delivery_fee           = (float) ($row['delivery_fee'] ?? 0);
     $o->commissionConfigRevisionSnapshot = isset($row['commission_config_revision']) ? (int) $row['commission_config_revision'] : null;
     $o->commissionStatusSnapshot = isset($row['commission_status']) ? (string) $row['commission_status'] : null;
+    $o->pricingModeSnapshot = isset($row['pricing_mode']) ? (string) $row['pricing_mode'] : null;
+    $o->pricing_mode = $o->pricingModeSnapshot;
+    $o->pricingAlgorithmVersionSnapshot = isset($row['pricing_algorithm_version']) ? (string) $row['pricing_algorithm_version'] : null;
     $o->commissionRateBpsSnapshot = isset($row['commission_rate_bps']) ? (int) $row['commission_rate_bps'] : null;
     $o->baseSubtotalCentsSnapshot = isset($row['base_subtotal']) ? CommissionService::moneyToCents($row['base_subtotal']) : null;
+    $o->discountedBaseSubtotalCentsSnapshot = isset($row['discounted_base_subtotal']) ? CommissionService::moneyToCents($row['discounted_base_subtotal']) : null;
     $o->commissionGrossCentsSnapshot = isset($row['commission_gross_amount']) ? CommissionService::moneyToCents($row['commission_gross_amount']) : null;
+    $o->pricingPromotionDiscountCentsSnapshot = isset($row['pricing_promotion_discount']) ? CommissionService::moneyToCents($row['pricing_promotion_discount']) : null;
+    $o->pricingLoyaltyDiscountCentsSnapshot = isset($row['pricing_loyalty_discount']) ? CommissionService::moneyToCents($row['pricing_loyalty_discount']) : null;
     $o->whatsappCostCentsSnapshot = isset($row['commission_whatsapp_cost_estimate']) ? CommissionService::moneyToCents($row['commission_whatsapp_cost_estimate']) : null;
     $o->emailCostCentsSnapshot = isset($row['commission_email_cost_estimate']) ? CommissionService::moneyToCents($row['commission_email_cost_estimate']) : null;
     $o->payfastPercentBpsSnapshot = isset($row['commission_payfast_percent_bps']) ? (int) $row['commission_payfast_percent_bps'] : null;

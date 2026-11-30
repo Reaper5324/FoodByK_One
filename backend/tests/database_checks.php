@@ -50,12 +50,13 @@ try {
     databaseExpect((int) $pdo->query('SELECT admin_email_2fa_enabled FROM business_settings WHERE id = 1')->fetchColumn() === 0,
         'Admin email verification must be disabled by default.');
     $commissionConfig = $pdo->query(
-        'SELECT status, commission_rate_bps, reference_base_subtotal, payfast_percent_bps,
+        'SELECT status, pricing_mode, commission_rate_bps, reference_base_subtotal, payfast_percent_bps,
                 payfast_fixed_fee, whatsapp_per_order, email_cost, source_label
          FROM commission_configurations WHERE id = 1'
     )->fetch();
     databaseExpect($commissionConfig !== false
         && $commissionConfig['status'] === 'draft'
+        && $commissionConfig['pricing_mode'] === 'flat_commission'
         && (int) $commissionConfig['commission_rate_bps'] === 653
         && (float) $commissionConfig['reference_base_subtotal'] === 97.00
         && (int) $commissionConfig['payfast_percent_bps'] === 320
@@ -65,8 +66,8 @@ try {
         && $commissionConfig['source_label'] === 'launch_assumption',
         'Migration must seed the approved commission assumptions as an inactive draft.');
     foreach ([
-        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount', 'commission_email_cost_estimate'],
-        'order_items' => ['base_unit_price', 'commission_unit_amount', 'commission_rate_bps'],
+        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount', 'commission_email_cost_estimate', 'pricing_mode', 'pricing_algorithm_version', 'discounted_base_subtotal', 'pricing_promotion_discount', 'pricing_loyalty_discount'],
+        'order_items' => ['base_unit_price', 'commission_unit_amount', 'commission_rate_bps', 'pricing_base_line_total', 'pricing_discount_amount', 'pricing_discounted_line_total', 'pricing_recovery_unit_amount', 'pricing_recovery_line_amount', 'pricing_final_line_total'],
         'payments' => ['payfast_fee_reported', 'payfast_net_reported', 'payfast_fee_estimate', 'payfast_fee_source'],
     ] as $table => $columns) {
         $columnQuery = $pdo->prepare(

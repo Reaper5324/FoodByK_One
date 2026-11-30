@@ -151,7 +151,7 @@
       productsResult.data.forEach((product) => {
         const option = document.createElement("option");
         option.value = String(product.id);
-        option.textContent = `${product.name || `Menu item #${product.id}`} · R${Number(product.price || 0).toFixed(2)}`;
+        option.textContent = `${product.name || `Menu item #${product.id}`} · ${product.price_basis === "basket_starting_price" ? "from " : ""}R${Number(product.price || 0).toFixed(2)}`;
         productSelect.appendChild(option);
       });
     } else {

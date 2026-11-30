@@ -109,13 +109,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         const selectedOptions = optionPicker ? [...optionPicker.querySelectorAll("input:checked")] : [];
         const customizationTotal = selectedOptions.reduce((sum, input) => sum + Number(input.dataset.priceDelta || 0), 0);
         const currentBase = basePrice + customizationTotal;
+        const basketStartingPrice = product.price_basis === "basket_starting_price";
         const discount = pricePromotion
             ? (pricePromotion.discount_type === "percentage"
                 ? currentBase * Math.min(100, Math.max(0, Number(pricePromotion.discount_value || 0))) / 100
                 : Math.min(currentBase, Math.max(0, Number(pricePromotion.discount_value || 0))))
             : 0;
         price.replaceChildren();
-        if (pricePromotion) {
+        if (basketStartingPrice) {
+            const startingPrice = document.createElement("span");
+            startingPrice.textContent = `Starting at R${currentBase.toFixed(2)}`;
+            const note = document.createElement("small");
+            note.className = "menu-price-condition";
+            note.textContent = "The final item price is recalculated from your basket at checkout.";
+            price.append(startingPrice, note);
+        } else if (pricePromotion) {
         const original = document.createElement("span");
         original.className = "menu-price-original";
         original.textContent = `Was R${currentBase.toFixed(2)}`;

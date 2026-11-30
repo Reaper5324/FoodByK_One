@@ -406,11 +406,12 @@
             });
         }
 
+       const embeddedDiscounts = data.discounts_embedded_in_item_prices === true;
        const discount = Number(data.discount || 0);
        const itemDiscount = discount;
-       const priceRows = [["Subtotal", Number(data.subtotal || 0)]];
+       const priceRows = [[embeddedDiscounts ? "Basket total (discounts applied)" : "Subtotal", Number(data.subtotal || 0)]];
 
-       if (itemDiscount > 0) {
+       if (!embeddedDiscounts && itemDiscount > 0) {
            priceRows.push([data.discount_reason || "Promotion discount", -itemDiscount]);
        }
 
@@ -431,7 +432,7 @@
            summary.appendChild(row);
        });
 
-        if (Number(data.loyalty_points_redeemed || 0) > 0) {
+        if (!embeddedDiscounts && Number(data.loyalty_points_redeemed || 0) > 0) {
             const rewardsRow = document.createElement("p");
             rewardsRow.className = "checkout-summary-row";
 
@@ -446,6 +447,19 @@
 
             rewardsRow.append(rewardsLabel, rewardsValue);
             summary.appendChild(rewardsRow);
+        }
+
+        if (embeddedDiscounts) {
+            const pricingNote = document.createElement("p");
+            pricingNote.className = "checkout-summary-note";
+            pricingNote.textContent = data.pricing_disclosure || "Basket discounts and order-processing cost recovery are included in the item prices shown above; no separate recovery fee is charged.";
+            summary.appendChild(pricingNote);
+            if (Number(data.loyalty_points_redeemed || 0) > 0) {
+                const rewardsNote = document.createElement("p");
+                rewardsNote.className = "checkout-summary-note";
+                rewardsNote.textContent = `Loyalty reward (${formatPoints(data.loyalty_points_redeemed)} points, R${Number(data.loyalty_discount || 0).toFixed(2)}) is included in the item prices above.`;
+                summary.appendChild(rewardsNote);
+            }
         }
 
         const total = document.createElement("p");

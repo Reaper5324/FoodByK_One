@@ -6,6 +6,12 @@ protected static string $table = 'order_items';
 private ?int $baseUnitPriceCentsSnapshot = null;
 private ?int $commissionUnitAmountCentsSnapshot = null;
 private ?int $commissionRateBpsSnapshot = null;
+private ?int $pricingBaseLineCentsSnapshot = null;
+private ?int $pricingDiscountCentsSnapshot = null;
+private ?int $pricingDiscountedLineCentsSnapshot = null;
+private ?int $pricingRecoveryUnitCentsSnapshot = null;
+private ?int $pricingRecoveryLineCentsSnapshot = null;
+private ?int $pricingFinalLineCentsSnapshot = null;
 public ?string $image_url = null;
 public array $customizations = [];
 
@@ -34,6 +40,22 @@ public function setCommissionSnapshot(int $baseUnitPriceCents, int $commissionUn
     $this->commissionRateBpsSnapshot = $rateBps;
 }
 
+public function setBasketPricingSnapshot(
+    int $baseLineCents,
+    int $discountCents,
+    int $discountedLineCents,
+    int $recoveryUnitCents,
+    int $recoveryLineCents,
+    int $finalLineCents
+): void {
+    $this->pricingBaseLineCentsSnapshot = $baseLineCents;
+    $this->pricingDiscountCentsSnapshot = $discountCents;
+    $this->pricingDiscountedLineCentsSnapshot = $discountedLineCents;
+    $this->pricingRecoveryUnitCentsSnapshot = $recoveryUnitCents;
+    $this->pricingRecoveryLineCentsSnapshot = $recoveryLineCents;
+    $this->pricingFinalLineCentsSnapshot = $finalLineCents;
+}
+
 public function getProduct(): ?Product {
     return Product::findById($this->product_id);
 }
@@ -53,6 +75,12 @@ public function getProduct(): ?Product {
                 ? null
                 : CommissionService::formatCents($this->commissionUnitAmountCentsSnapshot),
             'commission_rate_bps' => $this->commissionRateBpsSnapshot,
+            'pricing_base_line_total' => $this->pricingBaseLineCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingBaseLineCentsSnapshot),
+            'pricing_discount_amount' => $this->pricingDiscountCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingDiscountCentsSnapshot),
+            'pricing_discounted_line_total' => $this->pricingDiscountedLineCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingDiscountedLineCentsSnapshot),
+            'pricing_recovery_unit_amount' => $this->pricingRecoveryUnitCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingRecoveryUnitCentsSnapshot),
+            'pricing_recovery_line_amount' => $this->pricingRecoveryLineCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingRecoveryLineCentsSnapshot),
+            'pricing_final_line_total' => $this->pricingFinalLineCentsSnapshot === null ? null : CommissionService::formatCents($this->pricingFinalLineCentsSnapshot),
             'customization_json' => $this->customization_json ?? json_encode($this->customizations, JSON_UNESCAPED_UNICODE),
         ];
     }
@@ -74,6 +102,24 @@ public function getProduct(): ?Product {
             : null;
         $i->commissionRateBpsSnapshot = isset($row['commission_rate_bps'])
             ? (int) $row['commission_rate_bps']
+            : null;
+        $i->pricingBaseLineCentsSnapshot = isset($row['pricing_base_line_total'])
+            ? CommissionService::moneyToCents($row['pricing_base_line_total'])
+            : null;
+        $i->pricingDiscountCentsSnapshot = isset($row['pricing_discount_amount'])
+            ? CommissionService::moneyToCents($row['pricing_discount_amount'])
+            : null;
+        $i->pricingDiscountedLineCentsSnapshot = isset($row['pricing_discounted_line_total'])
+            ? CommissionService::moneyToCents($row['pricing_discounted_line_total'])
+            : null;
+        $i->pricingRecoveryUnitCentsSnapshot = isset($row['pricing_recovery_unit_amount'])
+            ? CommissionService::moneyToCents($row['pricing_recovery_unit_amount'])
+            : null;
+        $i->pricingRecoveryLineCentsSnapshot = isset($row['pricing_recovery_line_amount'])
+            ? CommissionService::moneyToCents($row['pricing_recovery_line_amount'])
+            : null;
+        $i->pricingFinalLineCentsSnapshot = isset($row['pricing_final_line_total'])
+            ? CommissionService::moneyToCents($row['pricing_final_line_total'])
             : null;
         $i->customization_json = (string) ($row['customization_json'] ?? '[]');
         $decoded = json_decode($i->customization_json, true);

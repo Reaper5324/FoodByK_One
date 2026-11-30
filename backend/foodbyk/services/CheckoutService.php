@@ -28,31 +28,38 @@ class CheckoutService {
         $minimumOrderEnforced = $cartValidation['data']['enforce_minimum_order'];
         $commissionService = new CommissionService();
         $commissionConfiguration = $commissionService->currentConfiguration();
+        $basketPricingEnabled = $commissionConfiguration->status === 'active'
+            && $commissionConfiguration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY;
 
         // Use current prices for the preview; submission saves a price snapshot.
-        $subtotal = 0.0;
+        $subtotalCents = 0;
         $lineItems = [];
         foreach ($cartItems as $cartItem) {
             $product = $productsById[$cartItem->product_id];
             $basePriceCents = CommissionService::moneyToCents($product->price);
             if ($basePriceCents === null) return $this->failure('A menu item has an invalid base price.');
             $sellingPriceCents = $commissionService->sellingPriceCents($basePriceCents, $commissionConfiguration);
-            $unitPrice = $sellingPriceCents / 100 + $cartItem->getCustomizationTotal();
-            $lineTotal = $cartItem->quantity * $unitPrice;
-            $subtotal += $lineTotal;
+            $customizationCents = $this->customizationTotalCents($cartItem);
+            if ($customizationCents === null) return $this->failure('A menu item has an invalid customization price.');
+            $unitPriceCents = $sellingPriceCents + $customizationCents;
+            $unitPrice = $unitPriceCents / 100;
+            $lineTotalCents = $cartItem->quantity * $unitPriceCents;
+            $subtotalCents += $lineTotalCents;
             $lineItems[] = [
                 'cart_item_id' => $cartItem->id,
                 'product_id' => $cartItem->product_id,
                 'product_name' => $product->name,
                 'quantity' => $cartItem->quantity,
                 'unit_price' => $unitPrice,
+                'unit_price_cents' => $unitPriceCents,
                 'base_unit_price' => $basePriceCents / 100,
+                'base_unit_price_cents' => $basePriceCents,
                 'commission_unit_amount' => ($sellingPriceCents - $basePriceCents) / 100,
-                'line_total' => $lineTotal,
+                'line_total' => $lineTotalCents / 100,
                 'customizations' => $cartItem->customizations,
             ];
         }
-        $subtotal = round($subtotal, 2);
+        $subtotal = $subtotalCents / 100;
 
         $eligibility = (new DeliveryService())->checkEligibility($fulfilmentType, null);
         if (!$eligibility['success']) {
@@ -93,12 +100,12 @@ class CheckoutService {
             $freeQuantitiesByCartItem = $promoResult['data']['free_quantities_by_cart_item'] ?? [];
         }
 
-        $fulfillmentSubtotal = $subtotal;
+        $fulfillmentSubtotalCents = $subtotalCents;
         foreach ($lineItems as $item) {
             $freeQuantity = (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0);
-            $fulfillmentSubtotal += $freeQuantity * $item['unit_price'];
+            $fulfillmentSubtotalCents += $freeQuantity * $item['unit_price_cents'];
         }
-        $fulfillmentSubtotal = round($fulfillmentSubtotal, 2);
+        $fulfillmentSubtotal = $fulfillmentSubtotalCents / 100;
 
         if ($promotionDetails && $promotionDetails['discount_type'] === Promotion::TYPE_BUY_ONE_GET_ONE) {
             $discount = max(0.0, round($fulfillmentSubtotal - $subtotal, 2));
@@ -112,36 +119,100 @@ class CheckoutService {
 
         $loyaltyDiscount = $redemption['data']['discount'];
         $total = round(max(0.0, $fulfillmentSubtotal + $deliveryFee - $discount - $loyaltyDiscount), 2);
+        $promotionDiscountCents = CommissionService::moneyToCents($discount);
+        $loyaltyDiscountCents = CommissionService::moneyToCents($loyaltyDiscount);
+        if ($promotionDiscountCents === null || $loyaltyDiscountCents === null) {
+            return $this->failure('A discount amount has invalid currency precision.');
+        }
+        $pricedItems = array_map(static fn(array $item): array => [
+            'product_id' => $item['product_id'],
+            'name' => $item['product_name'],
+            'quantity' => $item['quantity'] + (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0),
+            'paid_quantity' => $item['quantity'],
+            'free_quantity' => (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0),
+            'unit_price' => round($item['unit_price'], 2),
+            'line_total' => round($item['line_total'] + ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0) * $item['unit_price'], 2),
+            'customizations' => $item['customizations'],
+        ], $lineItems);
+        $fingerprintItems = $lineItems;
+        $fingerprintSubtotal = $fulfillmentSubtotal;
+        $fingerprintDiscount = $discount;
+        $fingerprintTotal = $total;
+        $fingerprintFreeQuantities = $freeQuantitiesByCartItem;
+        $pricingMode = $basketPricingEnabled
+            ? BasketPricingService::MODE_BASKET_COST_RECOVERY
+            : BasketPricingService::MODE_FLAT_COMMISSION;
+        $promotionSavings = $discount;
+        if ($basketPricingEnabled) {
+            $basketPricing = (new BasketPricingService())->calculate(
+                $lineItems,
+                $promotionDiscountCents,
+                (string) ($promotionDetails['discount_type'] ?? ''),
+                array_map('intval', $promotionDetails['target_product_ids'] ?? []),
+                $freeQuantitiesByCartItem,
+                $loyaltyDiscountCents,
+                $commissionConfiguration->payfast_percent_bps,
+                $commissionConfiguration->payfast_fixed_fee_cents,
+                $commissionConfiguration->whatsapp_per_order_cents
+            );
+            $pricedItems = array_map(static fn(array $slice): array => [
+                'product_id' => $slice['product_id'],
+                'name' => $slice['product_name'],
+                'quantity' => $slice['quantity'],
+                'paid_quantity' => $slice['quantity'] - $slice['free_quantity'],
+                'free_quantity' => $slice['free_quantity'],
+                'unit_price' => $slice['unit_price_cents'] / 100,
+                'line_total' => $slice['line_total_cents'] / 100,
+                'customizations' => $slice['customizations'],
+                'cart_item_id' => $slice['cart_item_id'],
+                'discounted_unit_price' => $slice['discounted_unit_price_cents'] / 100,
+                'recovery_unit_amount' => $slice['recovery_unit_cents'] / 100,
+            ], $basketPricing['slices']);
+            $total = $basketPricing['customer_total_cents'] / 100;
+            $subtotal = $total;
+            $discount = 0.0;
+            $fingerprintItems = array_map(static fn(array $item): array => [
+                'cart_item_id' => $item['cart_item_id'],
+                'product_id' => $item['product_id'],
+                'product_name' => $item['name'],
+                'quantity' => $item['quantity'],
+                'free_quantity' => $item['free_quantity'],
+                'unit_price' => $item['unit_price'],
+                'customizations' => $item['customizations'],
+            ], $pricedItems);
+            $fingerprintSubtotal = $subtotal;
+            $fingerprintDiscount = $promotionSavings;
+            $fingerprintTotal = $total;
+            $fingerprintFreeQuantities = [];
+        }
+
         $quoteFingerprint = CheckoutQuote::fingerprint(
             $customerId,
             $fulfilmentType,
             null,
-            $lineItems,
-            $freeQuantitiesByCartItem,
-            $fulfillmentSubtotal,
+            $fingerprintItems,
+            $fingerprintFreeQuantities,
+            $fingerprintSubtotal,
             $deliveryFee,
             $promotionId,
-            $discount,
+            $fingerprintDiscount,
             $redemption['data']['points_to_redeem'],
             $loyaltyDiscount,
-            $total,
+            $fingerprintTotal,
             $commissionConfiguration->revision
         );
 
         return $this->success([
             'items_count' => count($cartItems),
-            'items' => array_map(static fn(array $item): array => [
-                'product_id' => $item['product_id'],
-                'name' => $item['product_name'],
-                'quantity' => $item['quantity'] + (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0),
-                'paid_quantity' => $item['quantity'],
-                'free_quantity' => (int) ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0),
-                'unit_price' => round($item['unit_price'], 2),
-                'line_total' => round($item['line_total'] + ($freeQuantitiesByCartItem[$item['cart_item_id']] ?? 0) * $item['unit_price'], 2),
-                'customizations' => $item['customizations'],
-            ], $lineItems),
+            'items' => $pricedItems,
             'subtotal' => $subtotal,
             'discount' => $discount,
+            'promotion_savings' => $basketPricingEnabled ? $promotionSavings : null,
+            'discounts_embedded_in_item_prices' => $basketPricingEnabled,
+            'pricing_mode' => $pricingMode,
+            'pricing_disclosure' => $basketPricingEnabled
+                ? 'Basket prices are adjusted to include order-processing costs. Item prices may change as your basket contents change.'
+                : null,
             'discount_reason' => $promotionDetails
                 ? match ($promotionDetails['discount_type']) {
                     Promotion::TYPE_FREE_DELIVERY => 'Unavailable promotion (' . $promotionDetails['code'] . ')',
@@ -288,7 +359,15 @@ class CheckoutService {
         );
     }
 
-    
+    private function customizationTotalCents(CartItem $item): ?int {
+        $total = 0;
+        foreach ($item->customizations as $customization) {
+            $price = CommissionService::moneyToCents($customization['price_delta'] ?? null);
+            if ($price === null) return null;
+            $total += $price;
+        }
+        return $total;
+    }
 
     private function success(mixed $data): array {
         return ['success' => true, 'data' => $data, 'error' => null];

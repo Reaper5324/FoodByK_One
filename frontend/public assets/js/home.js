@@ -124,7 +124,7 @@ function createMealCard(product, index) {
     price.className = "meal-price";
     const numericPrice = Number(product.price);
     price.textContent = Number.isFinite(numericPrice)
-        ? `R${numericPrice.toFixed(2).replace(/\.00$/, "")}`
+        ? `${product.price_basis === "basket_starting_price" ? "From " : ""}R${numericPrice.toFixed(2).replace(/\.00$/, "")}`
         : "On the menu";
     info.append(details, price);
     card.append(link, info);

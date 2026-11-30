@@ -47,8 +47,11 @@ class LoyaltyService {
             "SELECT id, status, fulfilment_type, created_at, subtotal, locked_discount,
                     delivery_fee, loyalty_points_redeemed, loyalty_points_refunded,
                     loyalty_points_earned,
-                    ROUND(GREATEST(0, subtotal + delivery_fee - locked_discount
-                        - loyalty_points_redeemed + loyalty_points_refunded), 2) AS total
+                    ROUND(CASE WHEN pricing_mode = 'basket_cost_recovery'
+                        THEN GREATEST(0, subtotal + delivery_fee)
+                        ELSE GREATEST(0, subtotal + delivery_fee - locked_discount
+                            - loyalty_points_redeemed + loyalty_points_refunded)
+                    END, 2) AS total
              FROM orders
              WHERE customer_id = ? AND status IN ({$statusPlaceholders})
              ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"

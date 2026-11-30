@@ -77,7 +77,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             const footer = document.createElement("div");
             footer.className = "cart-recommendation-footer";
             const price = document.createElement("strong");
-            price.textContent = `R${Number(product.price || 0).toFixed(2)}`;
+            price.textContent = product.price_basis === "basket_starting_price"
+                ? `From R${Number(product.price || 0).toFixed(2)}`
+                : `R${Number(product.price || 0).toFixed(2)}`;
             const add = document.createElement("button");
             add.type = "button";
             add.className = "cart-recommendation-add";
@@ -126,8 +128,15 @@ document.addEventListener("DOMContentLoaded", async () => {
         cartTotal.hidden = true;
         checkoutLink.hidden = true;
 
+        let promotionCode = "";
+        try {
+            promotionCode = String(sessionStorage.getItem("foodbykSelectedPromotion") || "").trim();
+        } catch (error) {
+            console.warn("Unable to read the selected promotion code.", error);
+        }
+        const cartPath = promotionCode ? `/cart?promotion_code=${encodeURIComponent(promotionCode)}` : "/cart";
         const [cartResult, productResult] = await Promise.all([
-            apiGet("/cart"),
+            apiGet(cartPath),
             apiGet("/products")
         ]);
 
@@ -151,6 +160,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         const products = new Map(productResult.data.map((product) => [Number(product.id), product]));
         const items = cartResult.data.items || [];
+        const basketMode = cartResult.data.pricing_mode === "basket_cost_recovery";
         const limits = cartResult.data.limits || { max_item_quantity: 6, max_cart_items: 10 };
         const maxItemQuantity = Number(limits.max_item_quantity) || 6;
         const maxCartItems = Number(limits.max_cart_items) || 10;
@@ -172,11 +182,17 @@ document.addEventListener("DOMContentLoaded", async () => {
         cartMessage.hidden = true;
         cartItems.replaceChildren();
         cartItems.setAttribute("aria-busy", "false");
+        if (basketMode && cartResult.data.pricing_disclosure) {
+            const disclosure = document.createElement("p");
+            disclosure.className = "cart-promotion-note";
+            disclosure.textContent = cartResult.data.pricing_disclosure;
+            cartItems.appendChild(disclosure);
+        }
         const cartLimitNote = document.createElement("p");
         cartLimitNote.className = "cart-limit-note";
         cartLimitNote.textContent = `${cartQuantity} of ${maxCartItems} items · Up to ${maxItemQuantity} of each menu item, including customizations.`;
         cartItems.appendChild(cartLimitNote);
-        let total = 0;
+        const total = Number(cartResult.data.total || 0);
 
         items.forEach((item) => {
             const product = products.get(Number(item.product_id));
@@ -195,11 +211,17 @@ document.addEventListener("DOMContentLoaded", async () => {
             name.className = "cart-item-name";
             name.textContent = product?.name || `Item ${item.product_id}`;
             const customizations = Array.isArray(item.customizations) ? item.customizations : [];
-            const customizationTotal = customizations.reduce((sum, option) => sum + Number(option.price_delta || 0), 0);
-            const price = Number(product?.price ?? item.unit_price ?? 0) + customizationTotal;
+            const price = Number(item.unit_price ?? product?.price ?? 0);
             const unitPrice = document.createElement("span");
             unitPrice.className = "cart-item-unit-price";
-            unitPrice.textContent = `R${price.toFixed(2)} each`;
+            if (basketMode) {
+                const slices = Array.isArray(item.pricing_slices) ? item.pricing_slices : [];
+                unitPrice.textContent = slices.length
+                    ? `Basket pricing: ${slices.map((slice) => `${Number(slice.quantity || 0)} × R${Number(slice.unit_price || 0).toFixed(2)}${Number(slice.free_quantity || 0) ? " free" : ""}`).join(", ")}`
+                    : "Basket-adjusted price";
+            } else {
+                unitPrice.textContent = `R${price.toFixed(2)} each`;
+            }
             itemInfo.append(name, unitPrice);
             if (customizations.length) {
                 const extras = document.createElement("span");
@@ -251,8 +273,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             quantityText.htmlFor = quantity.id;
             quantityText.textContent = "Quantity";
             quantityLabel.append(quantityText, quantityControl);
-            const lineTotal = price * Number(item.quantity);
-            total += lineTotal;
+            const lineTotal = Number(item.line_total || 0);
 
             const subtotal = document.createElement("span");
             subtotal.className = "cart-line-total";

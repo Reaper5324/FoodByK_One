@@ -1,41 +1,76 @@
-# Menu Commission Pricing
+# Menu Pricing and Basket Cost Recovery
 
-## Pricing behavior
+## Pricing modes
 
-- `products.price` is the restaurant's original base price and is never rewritten by commission updates.
-- The server calculates the customer-facing price from that base price and the current configuration using integer cents and half-up rounding.
-- Public product responses expose the calculated selling price as `price`. Admin product responses include both `base_price` and `selling_price`.
-- Menu reads, search results, cart totals, checkout quotes, order snapshots, and PayFast charges use the calculated selling price. Product option prices remain separate and unchanged.
-- Commission is included in item prices; it is not a separate order fee.
-- Disabling commission returns the base price. Re-enabling or changing the percentage recalculates from the stored base, so changes never compound.
+The existing Admin Settings commission controls now select one of two persisted
+pricing modes. `flat_commission` preserves the earlier percentage uplift from a
+menu item's saved base price. `basket_cost_recovery` replaces that uplift while
+active; it does not stack a flat percentage on top.
 
-## Admin controls and financial records
+In basket mode, menu pages label the listed amount as a starting price because
+the final item allocation depends on the customer's basket. Cart and checkout
+use server-calculated integer-cent prices. For a discounted food subtotal `P`,
+the target total is rounded up to the nearest cent:
 
-Administrators use the existing Settings page and `/admin/commission/config` endpoints to set a percentage, enable/disable commission, and provide an audit reason. Updates are revision-checked, persisted, and recorded in `commission_configuration_history`. Commission controls and financial reporting require the admin role.
+```
+(P + fixed PayFast fee + WhatsApp cost) / (1 - PayFast percentage)
+```
 
-Each new order snapshots its configuration revision, enabled state, percentage, base subtotal, gross item commission, and configured per-order operating-cost estimates. Each order item snapshots the base unit price, commission amount, and applied rate. Existing orders are not rewritten when settings change.
+Promotion and loyalty discounts are allocated before recovery. The recovery is
+allocated proportionally across eligible paid units using deterministic
+largest-remainder allocation. Free units remain free. The allocated item totals
+reconcile exactly to the basket total, and the customer is never shown a
+separate recovery line. Menu starting prices are never rewritten.
 
-The admin financial report includes commission-bearing orders, paid-order commission by item, customer order totals, restaurant base-price value, and reported or estimated PayFast and API costs. Gross item commission is shown separately from expenses and is not represented as profit. Where promotions reduce a basket total, the recorded gross commission is the pre-discount item-price uplift; no claim is made that this equals settled platform revenue.
+Checkout submission rebuilds and validates the server quote fingerprint, stores
+the exact customer total in the order and payment rows, and persists the item
+price, base, discount, and recovery snapshots. Payment initiation derives its
+amount from that saved order total. Configuration changes affect future
+quotes/orders, not historical order values. Staff order adjustments on
+basket-priced orders use the saved order's pricing assumptions and recalculate
+the basket allocation before charging.
 
-PayFast charge amounts continue to come from the trusted persisted order total. Successful PayFast ITNs may record actual fee/net amounts; configured fee assumptions are labeled as estimates.
+## Admin and financial records
+
+Administrators use the existing Settings page and `/admin/commission/config`
+endpoints to choose pricing mode, set/enable a flat commission percentage, and
+configure the payment-cost assumptions used by basket recovery. Updates are
+revision-checked, persisted, and audit-logged in
+`commission_configuration_history`; endpoints remain admin-only.
+
+The financial report separates customer order value, restaurant base-price
+value, gross item commission or basket recovery, actual/reported PayFast fees,
+and estimated payment/WhatsApp/email costs. Basket recovery is not represented
+as profit. Per-order and per-item snapshots preserve the pricing method and
+calculated amounts for later review.
 
 ## Database rollout
 
 ### Fresh database
 
-Run `backend/foodbyk/database/migration.sql` against a newly created database using the established deployment process. Commission/order/item/payment snapshot columns are included in this schema.
+Run `backend/foodbyk/database/migration.sql` against a newly created database
+using the established deployment process. It includes the pricing-mode and
+order/item snapshot columns.
 
 ### Existing database
 
 1. Take and verify a restorable database backup.
 2. Confirm the target database and deployment window.
-3. If commission tables and snapshots have not yet been installed, apply `backend/foodbyk/database/commission_system_upgrade.sql` once. Its `ALTER TABLE` statements are not rerunnable.
-4. Apply `backend/foodbyk/database/commission_cost_snapshot_upgrade.sql` once after the commission upgrade. It adds the per-order email-cost snapshot column.
-5. Verify the schema and run the database/API checks against an isolated database named exactly `foodbyk_test` before production rollout.
+3. If commission tables and snapshots are absent, apply
+   `backend/foodbyk/database/commission_system_upgrade.sql` once, followed by
+   `backend/foodbyk/database/commission_cost_snapshot_upgrade.sql` once.
+4. Apply `backend/foodbyk/database/dynamic_basket_pricing_upgrade.sql` once.
+   Existing configurations default to `flat_commission`; existing orders are
+   untouched.
+5. Verify the schema and run database/API checks against an isolated
+   `foodbyk_test` database before production rollout.
 
-No product-price backfill is required: existing `products.price` values remain base prices and are transformed dynamically on every menu read. Historical order and order-item prices remain unchanged; their new commission snapshot columns remain null.
+No product-price backfill is required. Existing `products.price` values remain
+the restaurant's base prices and are transformed dynamically on menu reads.
+Historical order and order-item prices remain unchanged; new basket snapshots
+are null for historical rows.
 
-## Tests
+## Tests and operational checks
 
 Run backend domain/security checks with:
 
@@ -44,6 +79,13 @@ php backend/tests/model_checks.php
 php backend/tests/security_checks.php
 ```
 
-Database-backed migration and API checks are in `backend/tests/database_checks.php` and `backend/tests/api_integration_checks.php`; use only the isolated `foodbyk_test` database as described in `backend/tests/README.md`. The admin settings and menu-price browser checks are in `frontend/tests/ui/commission-admin.spec.js`.
+The model suite includes integer-cent recovery, discount allocation, BOGO,
+loyalty, and reconciliation cases. Database/API integration checks exercise
+Admin mode selection, cart/checkout quotes, saved order-item allocations, and
+the PayFast amount against an isolated `foodbyk_test` database.
+`frontend/tests/ui/commission-admin.spec.js` covers the Admin settings mode
+selector and reporting UI.
 
-PayFast settlement behavior and live merchant-account values still require sandbox/staging validation. No production migration or payment-provider request is run by the automated checks.
+PayFast settlement behavior and merchant-account values still require
+sandbox/staging validation. Automated tests must not use a production database
+or live payment-provider credentials.

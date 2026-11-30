@@ -249,7 +249,17 @@ document.addEventListener("DOMContentLoaded", async () => {
         const basePrice = Number(product.price);
         const price = document.createElement("span");
         price.className = "menu-price";
-        if (pricePromotion && Number.isFinite(basePrice)) {
+        const basketStartingPrice = product.price_basis === "basket_starting_price";
+        if (basketStartingPrice && Number.isFinite(basePrice)) {
+            price.textContent = `From R${basePrice.toFixed(2)}`;
+            priceWrap.appendChild(price);
+            const pricingNote = document.createElement("span");
+            pricingNote.className = "menu-price-condition";
+            pricingNote.textContent = pricePromotion?.code
+                ? `Basket price is recalculated at checkout; code ${String(pricePromotion.code).toUpperCase()} may apply.`
+                : "Basket price is recalculated at checkout.";
+            priceWrap.appendChild(pricingNote);
+        } else if (pricePromotion && Number.isFinite(basePrice)) {
             const discount = pricePromotion.discount_type === "percentage"
                 ? basePrice * Math.min(100, Math.max(0, Number(pricePromotion.discount_value || 0))) / 100
                 : Math.min(basePrice, Math.max(0, Number(pricePromotion.discount_value || 0)));
