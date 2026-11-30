@@ -26,6 +26,10 @@ test('menu skeletons are replaced by loaded product cards', async ({ page }) => 
       ] }),
     });
   });
+  await page.route('**/promotions/active**', route => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ success: true, data: [] }),
+  }));
 
   await page.goto('/pages/customer/menu.html');
   await expect(page.locator('#menuGrid .skeleton-card')).toHaveCount(6);
@@ -253,7 +257,7 @@ test('every targeted menu item displays its applicable promotion', async ({ page
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: [{ id: 1, name: 'Meals' }] }),
   }));
-  await page.route(/\/promotions\/active$/, (route) => route.fulfill({
+  await page.route('**/promotions/active**', route => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: [{
       id: 9, code: 'DELIVERY', discount_type: 'free_delivery', discount_value: 0,
@@ -276,7 +280,7 @@ test('every targeted menu item displays its applicable promotion', async ({ page
 
 test('customer promotions show the matching targeted product image', async ({ page }) => {
   await mockAnonymousSession(page);
-  await page.route(/\/promotions\/active$/, (route) => route.fulfill({
+  await page.route('**/promotions/active**', route => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: [{
       id: 10, code: 'KOTA10', discount_type: 'percentage', discount_value: 10,
@@ -311,7 +315,7 @@ test('customization selection updates the price and sends selected option IDs', 
       ],
     } }),
   }));
-  await page.route(/\/promotions\/active$/, (route) => route.fulfill({
+  await page.route('**/promotions/active**', route => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: [] }),
   }));
@@ -340,7 +344,7 @@ test('menu cards keep the price and add button separate on a phone viewport', as
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: [] }),
   }));
-  await page.route(/\/promotions\/active$/, (route) => route.fulfill({
+  await page.route('**/promotions/active**', route => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: [] }),
   }));

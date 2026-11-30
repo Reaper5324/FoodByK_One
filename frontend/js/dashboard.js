@@ -871,68 +871,36 @@ if (menuForm) {
                 "https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=800&q=80";
 
 
-            newCard.innerHTML = `
+            const menuImage = document.createElement("div");
+            menuImage.className = "menu-image";
+            const imageElement = document.createElement("img");
+            imageElement.src = imageSource;
+            imageElement.alt = name;
+            const availability = document.createElement("span");
+            availability.className = "availability available";
+            availability.textContent = "Available";
+            menuImage.append(imageElement, availability);
 
-                <div class="menu-image">
+            const content = document.createElement("div");
+            content.className = "menu-card-content";
+            const categoryLabel = document.createElement("p");
+            categoryLabel.className = "menu-category";
+            categoryLabel.textContent = category.toUpperCase();
+            const title = document.createElement("h3");
+            title.textContent = name;
+            const priceLabel = document.createElement("p");
+            priceLabel.className = "menu-price";
+            priceLabel.textContent = `R${parseFloat(price).toFixed(2)}`;
 
-                    <img
-                        src="${imageSource}"
-                        alt="${name}"
-                    >
-
-                    <span class="availability available">
-                        Available
-                    </span>
-
-                </div>
-
-
-                <div class="menu-card-content">
-
-                    <p class="menu-category">
-                        ${category.toUpperCase()}
-                    </p>
-
-                    <h3>
-                        ${name}
-                    </h3>
-
-                    <p class="menu-price">
-                        R${parseFloat(price).toFixed(2)}
-                    </p>
-
-
-                    <div class="menu-card-actions">
-
-                        <button class="edit-menu-btn">
-
-                            <i class="fa-solid fa-pen"></i>
-
-                            Edit
-
-                        </button>
-
-
-                        <button class="availability-btn">
-
-                            <i class="fa-solid fa-toggle-on"></i>
-
-                            Available
-
-                        </button>
-
-
-                        <button class="delete-menu-btn">
-
-                            <i class="fa-solid fa-trash"></i>
-
-                        </button>
-
-                    </div>
-
-                </div>
-
+            const actions = document.createElement("div");
+            actions.className = "menu-card-actions";
+            actions.innerHTML = `
+                <button class="edit-menu-btn"><i class="fa-solid fa-pen"></i> Edit</button>
+                <button class="availability-btn"><i class="fa-solid fa-toggle-on"></i> Available</button>
+                <button class="delete-menu-btn"><i class="fa-solid fa-trash"></i></button>
             `;
+            content.append(categoryLabel, title, priceLabel, actions);
+            newCard.append(menuImage, content);
 
 
             menuGrid.appendChild(newCard);
@@ -1456,9 +1424,7 @@ if (categoryForm) {
 
                         </div>
 
-                        <strong>
-                            ${name}
-                        </strong>
+                        <strong class="new-category-name"></strong>
 
                     </div>
 
@@ -1466,7 +1432,7 @@ if (categoryForm) {
 
 
                 <td>
-                    ${description || "No description provided"}
+                    <span class="new-category-description"></span>
                 </td>
 
 
@@ -1522,6 +1488,9 @@ if (categoryForm) {
                 </td>
 
             `;
+
+            newRow.querySelector(".new-category-name").textContent = name;
+            newRow.querySelector(".new-category-description").textContent = description || "No description provided";
 
 
             tableBody.appendChild(newRow);
@@ -2026,25 +1995,25 @@ if (promotionModal) {
 
                 <td>
                     <div class="promotion-name">
-                        ${name}
+                        <span class="new-promotion-name"></span>
                     </div>
                 </td>
 
                 <td>
-                    ${discount}%
+                    <span class="new-promotion-discount"></span>
                 </td>
 
                 <td>
-                    ${formattedStartDate}
+                    <span class="new-promotion-start"></span>
                 </td>
 
                 <td>
-                    ${formattedEndDate}
+                    <span class="new-promotion-end"></span>
                 </td>
 
                 <td>
-                    <span class="promotion-status ${status}">
-                        ${status === "active" ? "Active" : "Inactive"}
+                    <span class="promotion-status">
+                        <span class="new-promotion-status"></span>
                     </span>
                 </td>
 
@@ -2061,7 +2030,7 @@ if (promotionModal) {
 
                         <button
                             class="promotion-toggle-btn"
-                            title="${status === "active" ? "Deactivate" : "Activate"}"
+                            title="Toggle promotion"
                         >
                             <i class="fa-solid fa-power-off"></i>
                         </button>
@@ -2078,6 +2047,15 @@ if (promotionModal) {
                 </td>
 
             `;
+
+            row.querySelector(".new-promotion-name").textContent = name;
+            row.querySelector(".new-promotion-discount").textContent = `${discount}%`;
+            row.querySelector(".new-promotion-start").textContent = formattedStartDate;
+            row.querySelector(".new-promotion-end").textContent = formattedEndDate;
+            const newStatus = row.querySelector(".promotion-status");
+            newStatus.classList.add(status === "active" ? "active" : "inactive");
+            row.querySelector(".new-promotion-status").textContent = status === "active" ? "Active" : "Inactive";
+            row.querySelector(".promotion-toggle-btn").title = status === "active" ? "Deactivate" : "Activate";
 
 
             promotionTableBody.appendChild(row);
@@ -2902,11 +2880,11 @@ if (userModal) {
                     <div class="user-name">
 
                         <div class="user-avatar">
-                            ${initials}
+                            <span class="new-user-initials"></span>
                         </div>
 
                         <div>
-                            <strong>${name}</strong>
+                            <strong class="new-user-name"></strong>
                             <small>User #NEW</small>
                         </div>
 
@@ -2914,11 +2892,11 @@ if (userModal) {
 
                 </td>
 
-                <td>${email}</td>
+                <td><span class="new-user-email"></span></td>
 
                 <td>
-                    <span class="user-role ${role}">
-                        ${roleName}
+                    <span class="user-role">
+                        <span class="new-user-role-name"></span>
                     </span>
                 </td>
 
@@ -2949,6 +2927,13 @@ if (userModal) {
                 </td>
 
             `;
+
+            newRow.querySelector(".new-user-initials").textContent = initials;
+            newRow.querySelector(".new-user-name").textContent = name;
+            newRow.querySelector(".new-user-email").textContent = email;
+            const newRole = newRow.querySelector(".user-role");
+            newRole.classList.add(["admin", "manager", "staff"].includes(role) ? role : "staff");
+            newRow.querySelector(".new-user-role-name").textContent = roleName;
 
 
             userTableBody.appendChild(newRow);

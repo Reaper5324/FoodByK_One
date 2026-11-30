@@ -108,6 +108,13 @@ class AddressService {
         if (!$validated['success']) return $validated;
         $data = $validated['data'];
         $addressChanged = $data['raw_address'] !== $existing->raw_address;
+        if ($addressChanged) {
+            $orderReference = Database::getConnection()->prepare('SELECT 1 FROM orders WHERE address_id = ? LIMIT 1');
+            $orderReference->execute([$addressId]);
+            if ($orderReference->fetchColumn() !== false) {
+                return $this->failure('This address is linked to an existing order and cannot be changed.');
+            }
+        }
 
         $geocoded = null;
         if ($addressChanged || !$existing->hasCoordinates()) {
@@ -130,6 +137,46 @@ class AddressService {
             $customerLock = $db->prepare('SELECT id FROM users WHERE id = ? FOR UPDATE');
             $customerLock->execute([$customerId]);
             if (!$customerLock->fetchColumn()) throw new RuntimeException('Address not found.');
+            $addressLock = $db->prepare(
+                'SELECT raw_address, street, city, province, postal_code
+                 FROM addresses WHERE id = ? AND customer_id = ? FOR UPDATE'
+            );
+            $addressLock->execute([$addressId, $customerId]);
+            $lockedAddress = $addressLock->fetch();
+            if (!$lockedAddress) throw new RuntimeException('Address not found.');
+
+            // The initial read is needed for validation and geocoding, but a
+            // concurrent edit may commit before this transaction gets its
+            // lock. Reject that stale request instead of writing old fields
+            // back over a newer address.
+            $originalLocation = [
+                $existing->raw_address,
+                $existing->street,
+                $existing->city,
+                $existing->province,
+                $existing->postal_code,
+            ];
+            $currentLocation = [
+                $lockedAddress['raw_address'],
+                $lockedAddress['street'],
+                $lockedAddress['city'],
+                $lockedAddress['province'],
+                $lockedAddress['postal_code'],
+            ];
+            if ($currentLocation !== $originalLocation) {
+                $db->rollBack();
+                return $this->failure('This address changed while you were editing it. Refresh and try again.');
+            }
+
+            $addressChanged = $data['raw_address'] !== $lockedAddress['raw_address'];
+            if ($addressChanged) {
+                $orderReference = $db->prepare('SELECT id FROM orders WHERE address_id = ? LIMIT 1 FOR UPDATE');
+                $orderReference->execute([$addressId]);
+                if ($orderReference->fetchColumn() !== false) {
+                    $db->rollBack();
+                    return $this->failure('This address is linked to an existing order and cannot be changed.');
+                }
+            }
             $address = Address::findById($addressId);
             if (!$address || $address->customer_id !== $customerId) throw new RuntimeException('Address not found.');
 

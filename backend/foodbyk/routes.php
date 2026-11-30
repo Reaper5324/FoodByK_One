@@ -1,7 +1,7 @@
 <?php
 
 function registerRoutes(Router $router): void {
-    $router->post('/auth/register', [AuthController::class, 'register']);
+    $router->post('/auth/register', [AuthController::class, 'register'], [new RateLimitMiddleware('register', 10, 900)]);
     $router->post('/auth/login', [AuthController::class, 'login'], [new RateLimitMiddleware('login')]);
     $router->post('/auth/admin-login/verify', [AuthController::class, 'verifyAdminLoginCode'], [new RateLimitMiddleware('admin_verification', 5, 900)]);
     $router->post('/auth/admin-login/resend', [AuthController::class, 'resendAdminLoginCode'], [new RateLimitMiddleware('admin_verification', 3, 900)]);

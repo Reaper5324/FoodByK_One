@@ -432,10 +432,8 @@ if (registerForm) {
                     if (verificationPanel) verificationPanel.hidden = false;
                     registerForm.hidden = true;
                     showMessage(
-                        result.data?.email_sent
-                            ? "Your account was created. We sent a verification link to your email. Open it before signing in."
-                            : "Your account was created, but the verification email could not be sent. Check the email settings or use the resend button below.",
-                        result.data?.email_sent ? "success" : "error"
+                        result.data?.message || "If an account can be registered for this address, check your inbox for verification instructions. If you already registered, use the resend option if needed.",
+                        "success"
                     );
 
                 } else {

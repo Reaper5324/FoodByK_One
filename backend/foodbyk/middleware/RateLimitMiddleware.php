@@ -6,7 +6,7 @@ class RateLimitMiddleware implements Middleware {
         private int $maxAttempts = 5,
         private int $windowSeconds = 300
     ) {
-        if (!in_array($this->scope, ['login', 'reset', 'request', 'assistant', 'verification', 'admin_verification'], true)
+        if (!in_array($this->scope, ['login', 'register', 'reset', 'request', 'assistant', 'verification', 'admin_verification'], true)
             || $this->maxAttempts < 1 || $this->windowSeconds < 1) {
             throw new InvalidArgumentException('Invalid rate-limit configuration.');
         }
@@ -15,16 +15,26 @@ class RateLimitMiddleware implements Middleware {
     public function handle(Request $request): ?Response {
         $keys = $this->keysFor($request);
         $db = Database::getConnection();
-        // Serialize assistant checks by IP; otherwise simultaneous requests can
-        // both observe an empty window and exceed the one-request cooldown.
-        $lockName = $this->scope === 'assistant'
-            ? 'fbk_rl_' . substr(hash('sha256', implode('|', $keys)), 0, 56)
-            : null;
-        if ($lockName !== null) {
+        // Serialize registration checks by each shared key so concurrent
+        // requests cannot all pass an empty IP or email window.
+        $lockNames = [];
+        if (in_array($this->scope, ['assistant', 'register'], true)) {
+            $lockKeys = $this->scope === 'assistant' ? [implode('|', $keys)] : $keys;
+            sort($lockKeys, SORT_STRING);
             $lock = $db->prepare('SELECT GET_LOCK(?, 3)');
-            $lock->execute([$lockName]);
-            if ((int) $lock->fetchColumn() !== 1) {
-                return Response::error('The assistant is busy. Please try again shortly.', 429);
+            foreach ($lockKeys as $key) {
+                $lockName = 'fbk_rl_' . substr(hash('sha256', $key), 0, 56);
+                $lock->execute([$lockName]);
+                if ((int) $lock->fetchColumn() !== 1) {
+                    foreach (array_reverse($lockNames) as $heldLock) {
+                        $db->prepare('SELECT RELEASE_LOCK(?)')->execute([$heldLock]);
+                    }
+                    $message = $this->scope === 'assistant'
+                        ? 'The assistant is busy. Please try again shortly.'
+                        : 'Registration is busy. Please try again shortly.';
+                    return Response::error($message, 429);
+                }
+                $lockNames[] = $lockName;
             }
         }
 
@@ -35,7 +45,11 @@ class RateLimitMiddleware implements Middleware {
             foreach ($keys as $key) {
                 $stmt = $db->prepare('SELECT COUNT(*) FROM login_attempts WHERE identifier = ? AND attempted_at > ?');
                 $stmt->execute([$key, $cutoff]);
-                $limit = str_starts_with($key, 'login:ip:') ? max(25, $this->maxAttempts) : $this->maxAttempts;
+                $limit = match (true) {
+                    str_starts_with($key, 'login:ip:') => max(25, $this->maxAttempts),
+                    str_starts_with($key, 'register:email:') => min(3, $this->maxAttempts),
+                    default => $this->maxAttempts,
+                };
                 if ((int) $stmt->fetchColumn() >= $limit) {
                     $message = $this->scope === 'assistant'
                         ? 'Please wait four minutes between Food by K assistant questions.'
@@ -46,11 +60,11 @@ class RateLimitMiddleware implements Middleware {
 
             // Limit reset requests and assistant calls so these endpoints cannot
             // be spammed by repeating requests from the same client.
-            if (in_array($this->scope, ['request', 'assistant', 'verification', 'admin_verification'], true)) {
+            if (in_array($this->scope, ['request', 'assistant', 'verification', 'admin_verification', 'register'], true)) {
                 self::storeKeys($db, $keys);
             }
         } finally {
-            if ($lockName !== null) {
+            foreach (array_reverse($lockNames) as $lockName) {
                 $db->prepare('SELECT RELEASE_LOCK(?)')->execute([$lockName]);
             }
         }
@@ -75,6 +89,12 @@ class RateLimitMiddleware implements Middleware {
         if ($this->scope === 'reset') return ['reset:ip:' . $ip];
         if ($this->scope === 'request') return ['request:ip:' . $ip];
         if ($this->scope === 'assistant') return ['assistant:ip:' . $ip];
+        if ($this->scope === 'register') {
+            $email = strtolower(trim((string) $request->input('email', '')));
+            $keys = ['register:ip:' . $ip];
+            if ($email !== '') $keys[] = 'register:email:' . hash('sha256', $email);
+            return $keys;
+        }
         if ($this->scope === 'verification') {
             $email = strtolower(trim((string) $request->input('email', '')));
             $keys = ['verification:ip:' . $ip];

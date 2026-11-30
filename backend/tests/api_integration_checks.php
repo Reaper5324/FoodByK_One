@@ -110,6 +110,9 @@ $adminUserId = null;
 $originalAdminEmail2fa = null;
 $originalCapacity = null;
 $originalAdvance = null;
+$registrationRateLimitIdentifiers = [];
+$addressRaceMulti = null;
+$addressRaceHandle = null;
 
 try {
     $health = apiRequest('GET', '/health');
@@ -152,6 +155,47 @@ try {
     apiExpect($registration['status'] === 201 && ($registration['json']['success'] ?? false), 'Valid customer registration must create an account.');
     apiExpect(($registration['json']['data']['verification_required'] ?? false) === true, 'Registration must require email verification.');
     apiExpect(!isset($registration['headers']['set-cookie']), 'Registration must not start a session before the email is verified.');
+    $duplicateRegistration = apiRequest('POST', '/auth/register', [
+        'name' => 'Integration Customer',
+        'email' => $email,
+        'password' => $password,
+        'phone' => '+27820000000',
+        'terms_accepted' => true,
+        'privacy_notice_acknowledged' => true,
+    ], ['Origin: https://foodbyks.netlify.app'], $cookieFile);
+    apiExpect($duplicateRegistration['status'] === $registration['status']
+        && $duplicateRegistration['json'] === $registration['json'],
+        'Duplicate and new valid registrations must have indistinguishable responses.');
+    apiExpect(!isset($registration['json']['data']['email_sent']) && !isset($registration['json']['data']['email']),
+        'Registration acknowledgements must not expose email delivery or echo account identity.');
+
+    // Exercise the per-email registration throttle from a unique synthetic IP
+    // and remove only this test's rate-limit records during teardown.
+    $registrationLimitEmail = 'api-rate-limit-' . bin2hex(random_bytes(8)) . '@example.test';
+    $registrationLimitIp = '203.0.113.' . random_int(1, 254);
+    $registrationRateLimitIdentifiers = [
+        'register:ip:' . $registrationLimitIp,
+        'register:email:' . hash('sha256', strtolower(trim($registrationLimitEmail))),
+    ];
+    $registrationLimitRequest = [
+        'name' => 'Rate Limit Fixture',
+        'email' => $registrationLimitEmail,
+        'password' => $password,
+        'terms_accepted' => false,
+        'privacy_notice_acknowledged' => false,
+    ];
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        $allowedRegistrationAttempt = apiRequest('POST', '/auth/register', $registrationLimitRequest, [
+            'X-Real-IP: ' . $registrationLimitIp,
+        ]);
+        apiExpect($allowedRegistrationAttempt['status'] >= 400 && $allowedRegistrationAttempt['status'] < 429,
+            'The per-email registration limit must allow its first three requests through to validation.');
+    }
+    $throttledRegistrationAttempt = apiRequest('POST', '/auth/register', $registrationLimitRequest, [
+        'X-Real-IP: ' . $registrationLimitIp,
+    ]);
+    apiExpect($throttledRegistrationAttempt['status'] === 429,
+        'The fourth request for the same normalized registration email must be rate limited.');
 
     // Unverified customers must not be able to sign in.
     $unverifiedLogin = apiRequest('POST', '/auth/login', ['email' => $email, 'password' => $password], ['Origin: https://foodbyks.netlify.app'], $cookieFile);
@@ -311,6 +355,140 @@ try {
     $pdo->prepare('INSERT INTO addresses (customer_id, raw_address, street, city, postal_code) VALUES (?, ?, ?, ?, ?)')
         ->execute([$secondUserIdForAddress, 'Private address ownership fixture', '1 Test Street', 'Lenasia', '1827']);
     $foreignAddressId = (int) $pdo->lastInsertId();
+
+    $primaryUserIdQuery = $pdo->prepare('SELECT id FROM users WHERE email = ?');
+    $primaryUserIdQuery->execute([$email]);
+    $primaryUserId = (int) $primaryUserIdQuery->fetchColumn();
+    $pdo->prepare('INSERT INTO addresses (customer_id, raw_address, street, city, province, postal_code) VALUES (?, ?, ?, ?, ?, ?)')
+        ->execute([$primaryUserId, '1 Historical Test Street, Lenasia, Gauteng, 1827', '1 Historical Test Street', 'Lenasia', 'Gauteng', '1827']);
+    $historicalAddressId = (int) $pdo->lastInsertId();
+    $pdo->prepare('INSERT INTO orders (customer_id, fulfilment_type, status, requested_window_start, requested_window_end, subtotal, address_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        ->execute([$primaryUserId, 'delivery', 'completed', '2099-01-01 12:00:00', '2099-01-01 12:30:00', 10.00, $historicalAddressId]);
+    $historicalAddressUpdate = apiRequest('PUT', '/addresses/' . $historicalAddressId, [
+        'street' => '2 Changed Test Street', 'city' => 'Lenasia', 'province' => 'Gauteng', 'postal_code' => '1827',
+    ], [
+        'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $cookieFile);
+    apiExpect(($historicalAddressUpdate['json']['success'] ?? true) === false
+        && str_contains((string) ($historicalAddressUpdate['json']['error'] ?? ''), 'linked to an existing order'),
+        'An address referenced by a historical order must not be changed.');
+    $historicalAddressQuery = $pdo->prepare('SELECT raw_address FROM addresses WHERE id = ?');
+    $historicalAddressQuery->execute([$historicalAddressId]);
+    apiExpect($historicalAddressQuery->fetchColumn() === '1 Historical Test Street, Lenasia, Gauteng, 1827',
+        'A rejected historical-address edit must leave the saved order address unchanged.');
+
+    // Deterministically expose the stale-read window: hold the customer row
+    // lock until the API update has read the old address and is waiting for
+    // that lock, then commit a new address plus an order referencing it.
+    $staleAddress = [
+        'raw_address' => '1 Original Race Street, Lenasia, Gauteng, 1827',
+        'street' => '1 Original Race Street',
+        'city' => 'Lenasia',
+        'province' => 'Gauteng',
+        'postal_code' => '1827',
+    ];
+    $addressRaceMulti = null;
+    $addressRaceHandle = null;
+    $pdo->prepare(
+        'INSERT INTO addresses (customer_id, raw_address, street, city, province, postal_code, latitude, longitude)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )->execute([$primaryUserId, $staleAddress['raw_address'], $staleAddress['street'], $staleAddress['city'], $staleAddress['province'], $staleAddress['postal_code'], -26.36, 27.90]);
+    $staleAddressId = (int) $pdo->lastInsertId();
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('SELECT id FROM users WHERE id = ? FOR UPDATE')->execute([$primaryUserId]);
+
+        $addressRaceMulti = curl_multi_init();
+        $addressRaceHandle = curl_init($baseUrl . '/addresses/' . $staleAddressId);
+        curl_setopt_array($addressRaceHandle, [
+            CURLOPT_CUSTOMREQUEST => 'PUT',
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                'Content-Type: application/json',
+                'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
+                'Origin: https://foodbyks.netlify.app',
+            ],
+            CURLOPT_POSTFIELDS => json_encode($staleAddress + ['is_default' => false], JSON_THROW_ON_ERROR),
+            CURLOPT_TIMEOUT => 20,
+            CURLOPT_COOKIEFILE => $cookieFile,
+            CURLOPT_COOKIEJAR => $cookieFile,
+        ]);
+        curl_multi_add_handle($addressRaceMulti, $addressRaceHandle);
+
+        $running = 0;
+        $lockWaitObserved = false;
+        $lockWaitDeadline = microtime(true) + 10;
+        do {
+            $multiStatus = curl_multi_exec($addressRaceMulti, $running);
+            apiExpect($multiStatus === CURLM_OK, 'The stale-address API request must start successfully.');
+            foreach ($pdo->query('SHOW FULL PROCESSLIST')->fetchAll(PDO::FETCH_ASSOC) as $process) {
+                $query = (string) ($process['Info'] ?? '');
+                $state = strtolower((string) ($process['State'] ?? ''));
+                if (str_contains($query, 'SELECT id FROM users WHERE id = ? FOR UPDATE')
+                    && str_contains($state, 'lock')) {
+                    $lockWaitObserved = true;
+                    break;
+                }
+            }
+            if ($lockWaitObserved || $running === 0) break;
+            curl_multi_select($addressRaceMulti, 0.05);
+        } while (microtime(true) < $lockWaitDeadline);
+
+        apiExpect($lockWaitObserved,
+            'The API request must reach the customer-row lock after reading the original address before the race fixture proceeds.');
+
+        $updatedRaceAddress = [
+            'raw_address' => '2 Concurrent Race Street, Lenasia, Gauteng, 1827',
+            'street' => '2 Concurrent Race Street',
+            'city' => 'Lenasia',
+            'province' => 'Gauteng',
+            'postal_code' => '1827',
+        ];
+        $pdo->prepare(
+            'UPDATE addresses SET raw_address = ?, street = ?, city = ?, province = ?, postal_code = ? WHERE id = ?'
+        )->execute([$updatedRaceAddress['raw_address'], $updatedRaceAddress['street'], $updatedRaceAddress['city'], $updatedRaceAddress['province'], $updatedRaceAddress['postal_code'], $staleAddressId]);
+        $pdo->prepare(
+            'INSERT INTO orders (customer_id, fulfilment_type, status, requested_window_start, requested_window_end, subtotal, address_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )->execute([$primaryUserId, 'delivery', 'completed', '2099-01-02 12:00:00', '2099-01-02 12:30:00', 10.00, $staleAddressId]);
+        $pdo->commit();
+
+        $completionDeadline = microtime(true) + 20;
+        do {
+            $multiStatus = curl_multi_exec($addressRaceMulti, $running);
+            apiExpect($multiStatus === CURLM_OK, 'The stale-address API request must complete successfully.');
+            if ($running > 0) curl_multi_select($addressRaceMulti, 0.05);
+        } while ($running > 0 && microtime(true) < $completionDeadline);
+        apiExpect($running === 0, 'The stale-address API update must finish after the competing transaction commits.');
+
+        $staleAddressResponse = json_decode((string) curl_multi_getcontent($addressRaceHandle), true);
+        apiExpect((int) curl_getinfo($addressRaceHandle, CURLINFO_RESPONSE_CODE) === 400
+            && ($staleAddressResponse['success'] ?? true) === false
+            && str_contains((string) ($staleAddressResponse['error'] ?? ''), 'changed while you were editing it'),
+            'A stale address update must be rejected after another transaction changes and orders against that address.');
+        $persistedRaceAddress = $pdo->prepare('SELECT raw_address FROM addresses WHERE id = ?');
+        $persistedRaceAddress->execute([$staleAddressId]);
+        apiExpect($persistedRaceAddress->fetchColumn() === $updatedRaceAddress['raw_address'],
+            'A stale update must not overwrite the address already referenced by the concurrent historical order.');
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        if ($addressRaceMulti !== null && $addressRaceHandle !== null) {
+            $running = 1;
+            $cleanupDeadline = microtime(true) + 20;
+            while ($running > 0 && microtime(true) < $cleanupDeadline) {
+                curl_multi_exec($addressRaceMulti, $running);
+                if ($running > 0) curl_multi_select($addressRaceMulti, 0.05);
+            }
+            curl_multi_remove_handle($addressRaceMulti, $addressRaceHandle);
+            curl_close($addressRaceHandle);
+            curl_multi_close($addressRaceMulti);
+            $addressRaceHandle = null;
+            $addressRaceMulti = null;
+        }
+    }
+
     $foreignAddressPreview = apiRequest('POST', '/checkout/preview', [
         'fulfilment_type' => 'delivery', 'address_id' => $foreignAddressId,
     ], [
@@ -468,6 +646,12 @@ try {
     ]);
     apiExpect(!isset($blockedCors['headers']['access-control-allow-origin']), 'Untrusted origins must not receive CORS permission.');
 
+    $opaqueOriginCors = apiRequest('OPTIONS', '/products', null, [
+        'Origin: null',
+        'Access-Control-Request-Method: GET',
+    ]);
+    apiExpect(!isset($opaqueOriginCors['headers']['access-control-allow-origin']), 'Opaque null origins must not receive CORS permission.');
+
     echo "API integration and security checks passed.\n";
 } finally {
     if ($originalAdminEmail2fa !== null) {
@@ -514,6 +698,12 @@ try {
     }
     if ($productId !== null) $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$productId]);
     if ($createdCategoryId !== null) $pdo->prepare('DELETE FROM categories WHERE id = ?')->execute([$createdCategoryId]);
+
+    if ($registrationRateLimitIdentifiers !== []) {
+        $identifierPlaceholders = implode(',', array_fill(0, count($registrationRateLimitIdentifiers), '?'));
+        $pdo->prepare("DELETE FROM login_attempts WHERE identifier IN ({$identifierPlaceholders})")
+            ->execute($registrationRateLimitIdentifiers);
+    }
 
     if (is_file($cookieFile)) unlink($cookieFile);
     if (is_file($secondCookieFile)) unlink($secondCookieFile);

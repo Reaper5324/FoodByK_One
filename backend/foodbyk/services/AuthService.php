@@ -64,11 +64,23 @@ class AuthService {
         }
 
         $db = Database::getConnection();
+        // Serialize account creation for this normalized email as well as the
+        // rate-limit check. The database unique constraint remains the final
+        // guard for writers that do not use this service.
+        $registrationLock = 'fbk_reg_' . substr(hash('sha256', $email), 0, 56);
+        $registrationLockAcquired = false;
         try {
+            $lock = $db->prepare('SELECT GET_LOCK(?, 3)');
+            $lock->execute([$registrationLock]);
+            $registrationLockAcquired = (int) $lock->fetchColumn() === 1;
+            if (!$registrationLockAcquired) {
+                return $this->failure('Registration is busy. Please try again shortly.');
+            }
+
             $db->beginTransaction();
             if (User::findByEmail($email) !== null) {
                 $db->rollBack();
-                return $this->failure('An account with this email already exists.');
+                return $this->registrationAcknowledgement();
             }
 
             $customerRole = Role::customer();
@@ -81,6 +93,9 @@ class AuthService {
             $user->setPassword($password);
             if (!$user->save()) {
                 $db->rollBack();
+                if (User::findByEmail($email) !== null) {
+                    return $this->registrationAcknowledgement();
+                }
                 return $this->failure('Unable to create the account.');
             }
 
@@ -88,22 +103,30 @@ class AuthService {
             $verification = $this->createEmailVerificationToken((int) $user->id);
             $db->commit();
 
+            if ($registrationLockAcquired) {
+                $registrationLockAcquired = !$this->releaseRegistrationLock($db, $registrationLock);
+            }
+
             $emailSent = $this->sendVerificationEmail($email, $name, $verification);
             if (!$emailSent) {
                 error_log('Customer verification email delivery failed for user ' . $user->id . '.');
             }
-            return $this->success([
-                'verification_required' => true,
-                'email_sent' => $emailSent,
-                'email' => $email,
-            ]);
-        } catch (Throwable) {
+            return $this->registrationAcknowledgement();
+        } catch (Throwable $error) {
             if ($db->inTransaction()) {
                 $db->rollBack();
             }
 
-            // The database unique constraint handles simultaneous registrations.
+            // The unique constraint also protects registrations from writers
+            // that do not acquire the service's per-email advisory lock.
+            if ($error instanceof PDOException && (int) ($error->errorInfo[1] ?? 0) === 1062) {
+                return $this->registrationAcknowledgement();
+            }
             return $this->failure('Unable to create the account.');
+        } finally {
+            if ($registrationLockAcquired) {
+                $this->releaseRegistrationLock($db, $registrationLock);
+            }
         }
     }
 
@@ -806,6 +829,24 @@ class AuthService {
 
     private function success(mixed $data): array {
         return ['success' => true, 'data' => $data, 'error' => null];
+    }
+
+    private function registrationAcknowledgement(): array {
+        return $this->success([
+            'verification_required' => true,
+            'message' => 'If an account can be registered for this address, check your inbox for verification instructions. If you already registered, use the resend option if needed.',
+        ]);
+    }
+
+    private function releaseRegistrationLock(PDO $db, string $lockName): bool {
+        try {
+            $release = $db->prepare('SELECT RELEASE_LOCK(?)');
+            $release->execute([$lockName]);
+            if ($release->fetchColumn() !== null) return true;
+        } catch (Throwable) {}
+
+        error_log('Customer registration lock release failed.');
+        return false;
     }
 
     private function failure(string $error): array {
