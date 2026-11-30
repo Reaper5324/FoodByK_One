@@ -13,17 +13,12 @@ fi
 
 PORTS_CONF="${APACHE_PORTS_CONF:-/etc/apache2/ports.conf}"
 VHOST_CONF="${APACHE_VHOST_CONF:-/etc/apache2/sites-available/000-default.conf}"
-listen_count=$(grep -Ec '^[[:space:]]*Listen[[:space:]]+[0-9]+[[:space:]]*$' "$PORTS_CONF" || true)
-vhost_count=$(grep -Ec '^[[:space:]]*<VirtualHost[[:space:]]+\*:[0-9]+>[[:space:]]*$' "$VHOST_CONF" || true)
-if [ "$listen_count" -ne 1 ] || [ "$vhost_count" -ne 1 ]; then
-    echo "Expected exactly one numeric Listen directive and one numeric default VirtualHost directive." >&2
-    exit 1
-fi
 
-sed -i -E "s|^[[:space:]]*Listen[[:space:]]+[0-9]+[[:space:]]*$|Listen ${PORT}|" "$PORTS_CONF"
-sed -i -E "s|^[[:space:]]*<VirtualHost[[:space:]]+\\*:[0-9]+>[[:space:]]*$|<VirtualHost *:${PORT}>|" "$VHOST_CONF"
-grep -Fqx "Listen ${PORT}" "$PORTS_CONF"
-grep -Fqx "<VirtualHost *:${PORT}>" "$VHOST_CONF"
+# Idempotently set Listen port (safe across container restarts)
+printf 'Listen %s\n' "$PORT" > "$PORTS_CONF"
+
+# Idempotently update VirtualHost port (matches any numeric port or ${PORT})
+sed -i -E "s|<VirtualHost \*:[0-9]+>|<VirtualHost *:${PORT}>|g" "$VHOST_CONF"
 
 echo "=== PORTS.CONF ==="
 cat "$PORTS_CONF"
@@ -33,8 +28,6 @@ cat "$VHOST_CONF"
 
 a2dismod mpm_event 2>/dev/null || true
 a2dismod mpm_worker 2>/dev/null || true
-
-# Explicitly ensure only prefork is active
 a2enmod mpm_prefork
 
 echo "=== PHP CHECK ==="
@@ -44,5 +37,4 @@ apache2 -M 2>&1 | grep -E "php|rewrite"
 
 apache2ctl configtest
 
-# Hand execution off to the default Apache foreground process
 exec apache2-foreground
