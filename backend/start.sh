@@ -14,10 +14,10 @@ fi
 PORTS_CONF="${APACHE_PORTS_CONF:-/etc/apache2/ports.conf}"
 VHOST_CONF="${APACHE_VHOST_CONF:-/etc/apache2/sites-available/000-default.conf}"
 
-# Idempotently set Listen port (safe across container restarts)
+# Idempotently set Listen port
 printf 'Listen %s\n' "$PORT" > "$PORTS_CONF"
 
-# Idempotently update VirtualHost port (matches any numeric port or ${PORT})
+# Idempotently update VirtualHost port
 sed -i -E "s|<VirtualHost \*:[0-9]+>|<VirtualHost *:${PORT}>|g" "$VHOST_CONF"
 
 echo "=== PORTS.CONF ==="
@@ -33,7 +33,7 @@ a2enmod mpm_prefork
 echo "=== PHP CHECK ==="
 php -v
 echo "=== APACHE MODULES ==="
-apache2 -M 2>&1 | grep -E "php|rewrite"
+apache2ctl -M 2>&1 | grep -E "php|rewrite" || true
 
 apache2ctl configtest
 
