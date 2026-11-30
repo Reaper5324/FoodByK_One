@@ -265,6 +265,35 @@ class PaymentService {
                     || !$order->canTransitionTo(Order::STATUS_PAID)) {
                     throw new RuntimeException('Unable to record successful payment.');
                 }
+                $reportedFeeCents = $this->optionalPayFastAmountCents($itn['amount_fee'] ?? null, true);
+                $reportedNetCents = $this->optionalPayFastAmountCents($itn['amount_net'] ?? null);
+                $feeEstimateCents = null;
+                $feeSource = $reportedFeeCents === null ? null : 'payfast_reported';
+                if ($reportedFeeCents === null) {
+                    $assumptions = $order->payfastCostAssumptions();
+                    if ($assumptions['snapshot_available']) {
+                        $grossCents = CommissionService::moneyToCents($payment->amount);
+                        if ($grossCents === null) throw new RuntimeException('Payment amount is invalid for cost estimation.');
+                        $percentageFeeCents = intdiv(
+                            $grossCents * $assumptions['percent_bps'] + 5000,
+                            10000
+                        );
+                        $feeEstimateCents = $percentageFeeCents + $assumptions['fixed_fee_cents'];
+                        $feeSource = 'launch_assumption_estimate';
+                    }
+                }
+                $costUpdate = $db->prepare(
+                    'UPDATE payments
+                     SET payfast_fee_reported = ?, payfast_net_reported = ?, payfast_fee_estimate = ?, payfast_fee_source = ?
+                     WHERE id = ?'
+                );
+                $costUpdate->execute([
+                    $reportedFeeCents === null ? null : CommissionService::formatCents($reportedFeeCents),
+                    $reportedNetCents === null ? null : CommissionService::formatCents($reportedNetCents),
+                    $feeEstimateCents === null ? null : CommissionService::formatCents($feeEstimateCents),
+                    $feeSource,
+                    $payment->id,
+                ]);
                 $order->status = Order::STATUS_PAID;
                 $event = 'paid';
             } elseif (($itn['payment_status'] ?? '') === 'FAILED') {
@@ -638,6 +667,26 @@ class PaymentService {
         $data = array_filter($data, fn($value) => $value !== '' && $value !== null);
         ksort($data);
         return md5(http_build_query($data));
+    }
+
+    private function optionalPayFastAmountCents(mixed $value, bool $allowNegative = false): ?int {
+        if (!is_string($value) && !is_int($value) && !is_float($value)) return null;
+        $raw = (string) $value;
+        $pattern = $allowNegative
+            ? '/^(-?)(\d{1,8})(?:\.(\d{1,2}))?$/D'
+            : '/^(\d{1,8})(?:\.(\d{1,2}))?$/D';
+        if (preg_match($pattern, $raw, $matches) !== 1) return null;
+        if ($allowNegative) {
+            $negative = ($matches[1] ?? '') === '-';
+            $whole = (int) $matches[2];
+            $fraction = (int) str_pad($matches[3] ?? '', 2, '0');
+        } else {
+            $negative = false;
+            $whole = (int) $matches[1];
+            $fraction = (int) str_pad($matches[2] ?? '', 2, '0');
+        }
+        $cents = $whole * 100 + $fraction;
+        return $negative ? -$cents : $cents;
     }
 
     private function verifyItn(array $itn, ?string $sourceIp): bool {

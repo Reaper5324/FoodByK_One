@@ -19,7 +19,7 @@ class ProductController extends Controller {
     }
 
     public function staffIndex(Request $request): Response {
-        return $this->respond((new ProductService())->listForAdmin());
+        return $this->respond((new ProductService())->listForStaff());
     }
 
     public function setStaffAvailability(Request $request, array $params): Response {

@@ -3,6 +3,9 @@
 class OrderItem extends Model {
 
 protected static string $table = 'order_items';
+private ?int $baseUnitPriceCentsSnapshot = null;
+private ?int $commissionUnitAmountCentsSnapshot = null;
+private ?int $commissionRateBpsSnapshot = null;
 public ?string $image_url = null;
 public array $customizations = [];
 
@@ -25,6 +28,12 @@ public function getLineTotal(): float {
     return round($this->unit_price * $this->quantity, 2);
 }
 
+public function setCommissionSnapshot(int $baseUnitPriceCents, int $commissionUnitAmountCents, int $rateBps): void {
+    $this->baseUnitPriceCentsSnapshot = $baseUnitPriceCents;
+    $this->commissionUnitAmountCentsSnapshot = $commissionUnitAmountCents;
+    $this->commissionRateBpsSnapshot = $rateBps;
+}
+
 public function getProduct(): ?Product {
     return Product::findById($this->product_id);
 }
@@ -37,6 +46,13 @@ public function getProduct(): ?Product {
             'quantity'     => $this->quantity,
             'free_quantity' => $this->free_quantity,
             'unit_price'   => $this->unit_price,
+            'base_unit_price' => $this->baseUnitPriceCentsSnapshot === null
+                ? null
+                : CommissionService::formatCents($this->baseUnitPriceCentsSnapshot),
+            'commission_unit_amount' => $this->commissionUnitAmountCentsSnapshot === null
+                ? null
+                : CommissionService::formatCents($this->commissionUnitAmountCentsSnapshot),
+            'commission_rate_bps' => $this->commissionRateBpsSnapshot,
             'customization_json' => $this->customization_json ?? json_encode($this->customizations, JSON_UNESCAPED_UNICODE),
         ];
     }
@@ -50,6 +66,15 @@ public function getProduct(): ?Product {
         $i->quantity     = (int)   $row['quantity'];
         $i->free_quantity = (int) ($row['free_quantity'] ?? 0);
         $i->unit_price   = (float) $row['unit_price'];
+        $i->baseUnitPriceCentsSnapshot = isset($row['base_unit_price'])
+            ? CommissionService::moneyToCents($row['base_unit_price'])
+            : null;
+        $i->commissionUnitAmountCentsSnapshot = isset($row['commission_unit_amount'])
+            ? CommissionService::moneyToCents($row['commission_unit_amount'])
+            : null;
+        $i->commissionRateBpsSnapshot = isset($row['commission_rate_bps'])
+            ? (int) $row['commission_rate_bps']
+            : null;
         $i->customization_json = (string) ($row['customization_json'] ?? '[]');
         $decoded = json_decode($i->customization_json, true);
         $i->customizations = is_array($decoded) ? $decoded : [];

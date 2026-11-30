@@ -15,7 +15,8 @@ final class CheckoutQuote {
         float $discount,
         float $pointsRedeemed,
         float $loyaltyDiscount,
-        float $total
+        float $total,
+        int $commissionConfigRevision = 0
     ): string {
         usort($items, static fn(array $left, array $right): int => $left['cart_item_id'] <=> $right['cart_item_id']);
         $canonicalItems = array_map(static function (array $item) use ($freeQuantitiesByCartItem): array {
@@ -49,6 +50,7 @@ final class CheckoutQuote {
             'points_redeemed' => round($pointsRedeemed, 2),
             'loyalty_discount' => round($loyaltyDiscount, 2),
             'total' => round($total, 2),
+            'commission_config_revision' => $commissionConfigRevision,
         ];
 
         return hash('sha256', json_encode($quote, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));

@@ -755,7 +755,17 @@ const initializeAdminLive = async () => {
             description.textContent = product.description || "";
             const price = document.createElement("p");
             price.className = "menu-price";
-            price.textContent = "R" + Number(product.price).toFixed(2);
+            price.textContent = role === "admin"
+                ? `Base R${Number(product.base_price).toFixed(2)} · Current R${Number(product.selling_price).toFixed(2)}`
+                : `R${Number(product.price).toFixed(2)}`;
+            if (role === "admin" && product.commission_status === "draft"
+                && Number(product.proposed_selling_price) !== Number(product.selling_price)) {
+                const proposed = document.createElement("small");
+                proposed.textContent = `Draft proposal: R${Number(product.proposed_selling_price).toFixed(2)} (not applied)`;
+                proposed.className = "menu-price-proposal";
+                price.appendChild(document.createElement("br"));
+                price.appendChild(proposed);
+            }
             const actions = document.createElement("div");
             actions.className = "menu-card-actions";
             const edit = document.createElement("button");
@@ -795,7 +805,7 @@ const initializeAdminLive = async () => {
             const products = Array.isArray(productsResult.data) ? productsResult.data : [];
             promotionProducts.replaceChildren(...products
                 .filter((product) => product.status === "active")
-                .map((product) => new Option(`${product.name} · ${money(product.price)}`, String(product.id))));
+                .map((product) => new Option(`${product.name} · ${money(product.selling_price)}`, String(product.id))));
         }
         const body = document.getElementById("promotionTableBody");
         if (!body) return;
@@ -1467,6 +1477,167 @@ const initializeAdminLive = async () => {
         if (pending) await loadReviewSlots();
     };
 
+    const loadCommissionSettings = async (container, nav) => {
+        container.querySelector("#settings-commission")?.remove();
+        nav?.querySelector('a[href="#settings-commission"]')?.remove();
+        const card = document.createElement("section");
+        card.className = "fbk-card";
+        card.id = "settings-commission";
+        const header = document.createElement("div");
+        header.className = "card-h";
+        const iconBox = document.createElement("span");
+        iconBox.className = "ic";
+        const icon = document.createElement("i");
+        icon.className = "fa-solid fa-percent";
+        icon.setAttribute("aria-hidden", "true");
+        iconBox.appendChild(icon);
+        const titleWrap = document.createElement("div");
+        const title = document.createElement("h4");
+        title.textContent = "Commission assumptions";
+        const description = document.createElement("p");
+        description.textContent = "Review and recalculate the draft flat item-price rate from the launch assumptions.";
+        titleWrap.append(title, description);
+        header.append(iconBox, titleWrap);
+        card.appendChild(header);
+
+        const configResult = await apiGet("/admin/commission/config");
+        if (!configResult?.success) {
+            const error = document.createElement("p");
+            error.setAttribute("role", "alert");
+            error.textContent = configResult?.error || "Commission configuration could not be loaded.";
+            card.appendChild(error);
+            container.appendChild(card);
+            return false;
+        }
+        const config = configResult.data;
+        const state = document.createElement("p");
+        state.className = "commission-state";
+        state.textContent = `Status: ${config.status}. Draft assumptions do not change customer prices until separately activated.`;
+        card.appendChild(state);
+        const notice = document.createElement("p");
+        notice.textContent = `${config.source_label}: ${config.source_notes}`;
+        card.appendChild(notice);
+
+        const form = document.createElement("form");
+        form.id = "commissionConfigForm";
+        form.dataset.revision = String(config.revision);
+        const grid = document.createElement("div");
+        grid.className = "grid";
+        const addField = (name, labelText, value, options = {}) => {
+            const field = document.createElement("div");
+            field.className = "fld";
+            const id = `commission-${name}`;
+            const label = document.createElement("label");
+            label.htmlFor = id;
+            label.textContent = labelText;
+            const input = document.createElement("input");
+            input.id = id;
+            input.name = name;
+            input.type = options.type || "number";
+            input.value = String(value ?? "");
+            input.required = true;
+            if (input.type === "number") {
+                input.step = options.step || "0.01";
+                input.min = String(options.min ?? 0);
+                if (options.max !== undefined) input.max = String(options.max);
+            }
+            const help = document.createElement("small");
+            help.textContent = options.help || "";
+            field.append(label, input, help);
+            grid.appendChild(field);
+            return input;
+        };
+        const revision = document.createElement("input");
+        revision.type = "hidden";
+        revision.name = "expected_revision";
+        revision.value = String(config.revision);
+        form.appendChild(revision);
+        addField("reference_base_subtotal", "Reference basket subtotal (R)", config.reference_base_subtotal, {
+            help: "Fixed costs are grossed up against this reference basket to derive the one global rate."
+        });
+        addField("payfast_percent", "PayFast percentage assumption (%)", config.payfast_percent, {
+            help: "Launch assumption only; actual fees vary by merchant method and settlement terms."
+        });
+        addField("payfast_fixed_fee", "PayFast fixed fee assumption (R)", config.payfast_fixed_fee, {
+            help: "Applied only to a successful payment."
+        });
+        addField("whatsapp_per_order", "WhatsApp cost per submitted order (R)", config.whatsapp_per_order, {
+            help: "Recorded as a separate estimate per submitted order."
+        });
+        addField("reason", "Reason for this configuration change", "", {
+            type: "text",
+            help: "Required for the admin audit history."
+        });
+        const calculated = document.createElement("p");
+        calculated.className = "commission-rate";
+        calculated.textContent = `Derived flat rate: ${config.commission_rate_percent}% (${config.commission_rate_bps} bps)`;
+        const save = document.createElement("button");
+        save.type = "submit";
+        save.className = "ghost";
+        save.textContent = "Save draft assumptions";
+        form.append(grid, calculated, save);
+        card.appendChild(form);
+
+        const examplesHeading = document.createElement("h5");
+        examplesHeading.textContent = "Draft flat-price examples";
+        card.appendChild(examplesHeading);
+        const examples = document.createElement("ul");
+        (config.proposed_price_examples || []).forEach((example) => {
+            const item = document.createElement("li");
+            item.textContent = `Base R${example.base_price} → proposed R${example.proposed_selling_price}`;
+            examples.appendChild(item);
+        });
+        card.appendChild(examples);
+
+        const illustration = config.cost_recovery_illustration;
+        if (illustration) {
+            const explanation = document.createElement("p");
+            explanation.textContent = `Separate basket-level illustration—not the flat item-price algorithm: ${illustration.formula}`;
+            card.appendChild(explanation);
+            const illustrationList = document.createElement("ul");
+            (illustration.examples || []).forEach((example) => {
+                const item = document.createElement("li");
+                item.textContent = `Basket R${example.reference_subtotal} → illustrative total R${example.illustrative_total}`;
+                illustrationList.appendChild(item);
+            });
+            card.appendChild(illustrationList);
+        }
+
+        const historyHeading = document.createElement("h5");
+        historyHeading.textContent = "Recent configuration history";
+        card.appendChild(historyHeading);
+        const historyResult = await apiGet("/admin/commission/history");
+        const historyList = document.createElement("ul");
+        if (historyResult?.success && Array.isArray(historyResult.data)) {
+            historyResult.data.forEach((entry) => {
+                const item = document.createElement("li");
+                item.textContent = `Revision ${entry.revision} · ${entry.admin_name || "Former admin"} · ${entry.reason} · ${entry.created_at}`;
+                historyList.appendChild(item);
+            });
+            if (!historyResult.data.length) {
+                const empty = document.createElement("li");
+                empty.textContent = "No configuration changes have been recorded.";
+                historyList.appendChild(empty);
+            }
+        } else {
+            const error = document.createElement("li");
+            error.textContent = historyResult?.error || "Configuration history could not be loaded.";
+            historyList.appendChild(error);
+        }
+        card.appendChild(historyList);
+        container.appendChild(card);
+        if (nav) {
+            const link = document.createElement("a");
+            link.href = "#settings-commission";
+            const navIcon = document.createElement("i");
+            navIcon.className = "fa-solid fa-percent";
+            navIcon.setAttribute("aria-hidden", "true");
+            link.append(navIcon, document.createTextNode("Commission assumptions"));
+            nav.appendChild(link);
+        }
+        return true;
+    };
+
     const loadSettings = async () => {
         const result = await apiGet("/admin/settings");
         if (!showResult(result)) return false;
@@ -1684,6 +1855,7 @@ const initializeAdminLive = async () => {
             toggle.addEventListener("change", updateDirtyState);
         });
         content.appendChild(form);
+        await loadCommissionSettings(content, nav);
         saveBar?.classList.remove("show");
         updateSettingsActionState();
         return true;
@@ -1868,7 +2040,7 @@ const initializeAdminLive = async () => {
             editingId = id;
             document.getElementById("itemName").value = record.name;
             document.getElementById("itemCategory").value = record.category_id;
-            document.getElementById("itemPrice").value = record.price;
+            document.getElementById("itemPrice").value = record.base_price;
             document.getElementById("itemImage").value = record.image_key || "";
             document.getElementById("itemDescription").value = record.description || "";
             setProductOptionRows(record.options || []);
@@ -2117,6 +2289,28 @@ const initializeAdminLive = async () => {
                 updateSettingsActionState();
             }
             return;
+        } else if (form.id === "commissionConfigForm") {
+            event.preventDefault(); event.stopImmediatePropagation();
+            const percent = Number(form.elements.namedItem("payfast_percent").value);
+            if (!Number.isFinite(percent) || percent < 0 || percent >= 100) {
+                return alert("Enter a PayFast percentage between 0 and 100.");
+            }
+            const body = {
+                expected_revision: Number(form.elements.namedItem("expected_revision").value),
+                reference_base_subtotal: form.elements.namedItem("reference_base_subtotal").value,
+                payfast_percent_bps: Math.round(percent * 100),
+                payfast_fixed_fee: form.elements.namedItem("payfast_fixed_fee").value,
+                whatsapp_per_order: form.elements.namedItem("whatsapp_per_order").value,
+                reason: form.elements.namedItem("reason").value.trim()
+            };
+            result = await apiPut("/admin/commission/config", body);
+            if (showResult(result)) {
+                await loadCommissionSettings(
+                    document.querySelector(".dashboard-content"),
+                    document.getElementById("fbkNav")
+                );
+            }
+            return;
         } else if (form.id === "categoryForm") {
             event.preventDefault(); event.stopImmediatePropagation();
             const category = window.adminCategories?.find((item) => Number(item.id) === Number(id));
@@ -2145,7 +2339,7 @@ const initializeAdminLive = async () => {
             if (options.some((option) => !option.name || !Number.isFinite(option.price_delta) || option.price_delta < 0)) {
                 return alert("Enter a valid name and a non-negative price for each extra.");
             }
-            const body = { category_id: Number(document.getElementById("itemCategory").value), name: document.getElementById("itemName").value.trim(), description: document.getElementById("itemDescription").value.trim(), price: Number(document.getElementById("itemPrice").value), image_url: imageUrl, is_available: product?.is_available ?? true, status: product?.status || "active", options };
+            const body = { category_id: Number(document.getElementById("itemCategory").value), name: document.getElementById("itemName").value.trim(), description: document.getElementById("itemDescription").value.trim(), base_price: Number(document.getElementById("itemPrice").value), image_url: imageUrl, is_available: product?.is_available ?? true, status: product?.status || "active", options };
             result = id ? await apiPut(`/admin/products/${id}`, body) : await apiPost("/admin/products", body);
             if (showResult(result)) { closeModal("#menuModal"); await loadProducts(); }
         } else if (form.id === "promotionForm") {

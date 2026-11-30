@@ -8,10 +8,11 @@ class ProductService {
     private ?object $imageStorageClient = null;
 
     public function listAvailable(): array {
-        return $this->success($this->withOptions($this->withImageUrls(array_values(array_filter(
+        $products = $this->withOptions($this->withImageUrls(array_values(array_filter(
             Product::findAvailable(),
             fn(Product $product) => $this->isPubliclyAvailable($product)
-        ))), false));
+        ))), false);
+        return $this->success($this->publicProductArrays($products));
     }
 
     public function listForAdmin(): array {
@@ -22,18 +23,30 @@ class ProductService {
         foreach ($products as $product) {
             $product->image_key = $product->image_url;
         }
-        return $this->success($this->withOptions($this->withImageUrls($products), true));
+        $products = $this->withOptions($this->withImageUrls($products), true);
+        return $this->success($this->adminProductArrays($products));
     }
 
-    public function listByCategory(int $categoryId): array {
+    public function listForStaff(): array {
+        $products = array_values(array_filter(
+            Product::findAll(),
+            fn(Product $product) => $product->status !== Product::STATUS_REMOVED
+        ));
+        return $this->success($this->publicProductArrays(
+            $this->withOptions($this->withImageUrls($products), false)
+        ));
+    }
+
+    public function listByCategory(int $categoryId, ?string $search = null): array {
         if ($categoryId <= 0) {
             return $this->failure('Invalid category.');
         }
 
-        return $this->success($this->withOptions($this->withImageUrls(array_values(array_filter(
-            Product::findByCategory($categoryId),
+        $products = $this->withOptions($this->withImageUrls(array_values(array_filter(
+            Product::findByCategory($categoryId, $search),
             fn(Product $product) => $this->isPubliclyAvailable($product)
-        ))), false));
+        ))), false);
+        return $this->success($this->publicProductArrays($products));
     }
 
     public function findAvailableById(int $productId): array {
@@ -42,9 +55,11 @@ class ProductService {
         }
 
         $product = Product::findById($productId);
-        return $product !== null && $this->isPubliclyAvailable($product)
-            ? $this->success($this->withOptions([$this->withImageUrl($product)], false)[0])
-            : $this->failure('Product not found.');
+        if ($product === null || !$this->isPubliclyAvailable($product)) {
+            return $this->failure('Product not found.');
+        }
+        $product = $this->withOptions([$this->withImageUrl($product)], false)[0];
+        return $this->success($this->publicProductArrays([$product])[0]);
     }
 
     public function search(string $query): array {
@@ -53,10 +68,11 @@ class ProductService {
             return $this->failure('Enter a search term between 1 and 100 characters.');
         }
 
-        return $this->success($this->withOptions($this->withImageUrls(array_values(array_filter(
+        $products = $this->withOptions($this->withImageUrls(array_values(array_filter(
             Product::search($query),
             fn(Product $product) => $this->isPubliclyAvailable($product)
-        ))), false));
+        ))), false);
+        return $this->success($this->publicProductArrays($products));
     }
 
     public function uploadImage(array $file): array {
@@ -119,7 +135,7 @@ class ProductService {
             if (!$savedOptions['success']) throw new RuntimeException($savedOptions['error']);
             $product->options = $savedOptions['data'];
             $db->commit();
-            return $this->success($product);
+            return $this->success($this->adminProductArrays([$this->withImageUrl($product)])[0]);
         } catch (Throwable $error) {
             if ($db->inTransaction()) $db->rollBack();
             error_log('Unable to create product and customizations: ' . $error->getMessage());
@@ -157,7 +173,7 @@ class ProductService {
                 $product->options = (new ProductOptionService())->listForProducts([$productId], true)[$productId] ?? [];
             }
             $db->commit();
-            return $this->success($product);
+            return $this->success($this->adminProductArrays([$this->withImageUrl($product)])[0]);
         } catch (Throwable $error) {
             if ($db->inTransaction()) $db->rollBack();
             error_log('Unable to update product and customizations: ' . $error->getMessage());
@@ -172,7 +188,8 @@ class ProductService {
         }
 
         $product->is_available = $available;
-        return $product->save() ? $this->success($product) : $this->failure('Unable to update product availability.');
+        if (!$product->save()) return $this->failure('Unable to update product availability.');
+        return $this->success($this->publicProductArrays([$this->withImageUrl($product)])[0]);
     }
 
     public function remove(int $productId): array {
@@ -183,7 +200,8 @@ class ProductService {
 
         $product->status = Product::STATUS_REMOVED;
         $product->is_available = false;
-        return $product->save() ? $this->success($product) : $this->failure('Unable to remove product.');
+        if (!$product->save()) return $this->failure('Unable to remove product.');
+        return $this->success($this->adminProductArrays([$this->withImageUrl($product)])[0]);
     }
 
     public function validateProductInput(array $input, ?Product $existing = null): array {
@@ -192,7 +210,17 @@ class ProductService {
         $descriptionInput = array_key_exists('description', $input)
             ? $input['description']
             : ($existing?->description ?? '');
-        $price = $input['price'] ?? $existing?->price;
+        if (array_key_exists('selling_price', $input)) {
+            return $this->failure('Selling price is calculated by the server; send base_price instead.');
+        }
+        if (array_key_exists('base_price', $input) && array_key_exists('price', $input)) {
+            $basePriceCents = CommissionService::moneyToCents($input['base_price']);
+            $legacyPriceCents = CommissionService::moneyToCents($input['price']);
+            if ($basePriceCents === null || $legacyPriceCents === null || $basePriceCents !== $legacyPriceCents) {
+                return $this->failure('Send either base_price or the legacy price field, not conflicting values.');
+            }
+        }
+        $price = $input['base_price'] ?? $input['price'] ?? $existing?->price;
         $imageUrl = $input['image_url'] ?? $existing?->image_url;
         $isAvailable = $input['is_available'] ?? $existing?->is_available ?? true;
         $status = $input['status'] ?? $existing?->status ?? Product::STATUS_ACTIVE;
@@ -259,6 +287,58 @@ class ProductService {
             if ($product instanceof Product) $product->options = $options[$product->id] ?? [];
         }
         return $products;
+    }
+
+    private function publicProductArrays(array $products): array {
+        $commissionService = new CommissionService();
+        $configuration = $commissionService->currentConfiguration();
+        return array_map(function (Product $product) use ($commissionService, $configuration): array {
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) throw new RuntimeException('Stored product price is invalid.');
+            return [
+                'id' => $product->id,
+                'category_id' => $product->category_id,
+                'name' => $product->name,
+                'description' => $product->description,
+                'price' => $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100,
+                'is_available' => $product->is_available,
+                'status' => $product->status,
+                'image_url' => $product->image_url,
+                'options' => $product->options,
+                'created_at' => $product->created_at,
+                'updated_at' => $product->updated_at,
+            ];
+        }, $products);
+    }
+
+    private function adminProductArrays(array $products): array {
+        $commissionService = new CommissionService();
+        $configuration = $commissionService->currentConfiguration();
+        return array_map(static function (Product $product) use ($commissionService, $configuration): array {
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) throw new RuntimeException('Stored product price is invalid.');
+            return [
+                'id' => $product->id,
+                'category_id' => $product->category_id,
+                'name' => $product->name,
+                'description' => $product->description,
+                'base_price' => $basePriceCents / 100,
+                'selling_price' => $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100,
+                'proposed_selling_price' => CommissionService::calculateSellingPriceCents(
+                    $basePriceCents,
+                    $configuration->commission_rate_bps
+                ) / 100,
+                'commission_status' => $configuration->status,
+                'price' => $basePriceCents / 100,
+                'is_available' => $product->is_available,
+                'status' => $product->status,
+                'image_url' => $product->image_url,
+                'image_key' => $product->image_key ?? $product->image_url,
+                'options' => $product->options,
+                'created_at' => $product->created_at,
+                'updated_at' => $product->updated_at,
+            ];
+        }, $products);
     }
 
     public function imageUrlForOrderItem(Product $product): ?string {

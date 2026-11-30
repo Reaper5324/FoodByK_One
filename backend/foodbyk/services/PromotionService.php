@@ -93,6 +93,8 @@ class PromotionService {
         $items = CartItem::findBy('customer_id', $customerId);
         if ($items === []) return $this->failure('Add menu items to your cart before applying this offer.');
         $products = Product::findByIds(array_map(static fn(CartItem $item): int => $item->product_id, $items));
+        $commissionService = new CommissionService();
+        $commissionConfiguration = $commissionService->currentConfiguration();
         $lineItems = [];
         $subtotal = 0.0;
         foreach ($items as $item) {
@@ -100,7 +102,10 @@ class PromotionService {
             if (!$product || $product->status !== Product::STATUS_ACTIVE || !$product->is_available) {
                 return $this->failure('Your cart has an unavailable item. Refresh your cart before applying an offer.');
             }
-            $unitPrice = $product->price + $item->getCustomizationTotal();
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) return $this->failure('A menu item has an invalid base price.');
+            $unitPrice = $commissionService->sellingPriceCents($basePriceCents, $commissionConfiguration) / 100
+                + $item->getCustomizationTotal();
             $subtotal += $unitPrice * $item->quantity;
             $lineItems[] = [
                 'cart_item_id' => $item->id,

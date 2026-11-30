@@ -1,0 +1,205 @@
+const { test, expect } = require('@playwright/test');
+
+test('admin reviews and saves draft commission assumptions using backend-derived examples', async ({ page }) => {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': 'http://127.0.0.1:4173',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Headers': 'Content-Type, X-CSRF-Token, X-Session-Token',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  };
+  const settings = {
+    business_phone: '081 447 8365',
+    business_address: 'Test address',
+    minimum_order_amount: 0,
+    slot_duration_minutes: 30,
+    max_orders_per_slot: 10,
+    max_advance_booking_days: 30,
+    max_item_quantity: 6,
+    max_cart_items: 10,
+    ordering_enabled: true,
+    enforce_minimum_order: false,
+    admin_email_2fa_enabled: false,
+    trading_hours: Array.from({ length: 7 }, (_, index) => ({
+      weekday: index + 1,
+      is_open: index < 6,
+      open_time: '09:00',
+      close_time: '18:00',
+    })),
+  };
+  let configuration = {
+    revision: 1,
+    status: 'draft',
+    commission_rate_bps: 653,
+    commission_rate_percent: '6.53',
+    reference_base_subtotal: '97.00',
+    payfast_percent_bps: 320,
+    payfast_percent: '3.20',
+    payfast_fixed_fee: '2.00',
+    whatsapp_per_order: '1.02',
+    email_cost: '0.00',
+    source_label: 'launch_assumption',
+    source_notes: 'Owner-provided assumptions; actual merchant terms not verified.',
+    proposed_price_examples: [
+      { base_price: '97.00', proposed_selling_price: '103.33' },
+      { base_price: '150.00', proposed_selling_price: '159.80' },
+      { base_price: '250.00', proposed_selling_price: '266.33' },
+    ],
+    cost_recovery_illustration: {
+      formula: '(P + R3.02) / 0.968',
+      examples: [
+        { reference_subtotal: '97.00', illustrative_total: '103.33' },
+        { reference_subtotal: '150.00', illustrative_total: '158.08' },
+        { reference_subtotal: '250.00', illustrative_total: '261.38' },
+      ],
+    },
+  };
+  let submittedConfiguration;
+
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+  await page.route(/pwa\.js$/, (route) => route.abort());
+  await page.route('**/js/dashboard.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../js/dashboard.js'),
+  }));
+  await page.route('**/js/admin-live.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../js/admin-live.js'),
+  }));
+  await page.route('**/public%20assets/js/config.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../public assets/js/config.js'),
+  }));
+  await page.route('**/public%20assets/js/api/api.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../public assets/js/api/api.js'),
+  }));
+  await page.route(/\/auth\/me$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill({
+      headers: { ...corsHeaders, 'X-CSRF-Token': 'test-csrf-token' },
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: { id: 7, role: 'admin', full_name: 'Test Admin' } }),
+    }));
+  await page.route(/\/admin\/settings$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill({
+      headers: corsHeaders,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: settings }),
+    }));
+  await page.route(/\/admin\/commission\/config$/, async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: corsHeaders });
+      return;
+    }
+    if (route.request().method() === 'PUT') {
+      submittedConfiguration = route.request().postDataJSON();
+      configuration = { ...configuration, revision: configuration.revision + 1 };
+    }
+    await route.fulfill({
+      headers: corsHeaders,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: configuration }),
+    });
+  });
+  await page.route(/\/admin\/commission\/history$/, (route) => route.request().method() === 'OPTIONS'
+    ? route.fulfill({ status: 204, headers: corsHeaders })
+    : route.fulfill({
+      headers: corsHeaders,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: [] }),
+    }));
+
+  await page.goto('/admin/settings.html', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#settings-commission')).toBeVisible();
+  await expect(page.locator('#settings-commission')).toContainText('Status: draft');
+  await expect(page.locator('#settings-commission')).toContainText('not verified');
+  await expect(page.locator('#settings-commission')).toContainText('Base R150.00 → proposed R159.80');
+  await expect(page.locator('#settings-commission')).toContainText('Basket R150.00 → illustrative total R158.08');
+  await expect(page.locator('#commission-payfast_percent')).toHaveValue('3.20');
+
+  await page.locator('#commission-reason').fill('Reconfirm launch estimates');
+  await page.locator('#commissionConfigForm button[type="submit"]').click();
+  await expect.poll(() => submittedConfiguration?.payfast_percent_bps).toBe(320);
+  expect(submittedConfiguration.expected_revision).toBe(1);
+  expect(submittedConfiguration.reason).toBe('Reconfirm launch estimates');
+});
+
+test('admin menu editor writes the base price and displays backend selling-price fields', async ({ page }) => {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': 'http://127.0.0.1:4173',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Headers': 'Content-Type, X-CSRF-Token, X-Session-Token',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  };
+  let product = {
+    id: 17,
+    category_id: 1,
+    name: 'Test kota',
+    description: 'Test menu item',
+    base_price: 97,
+    selling_price: 97,
+    proposed_selling_price: 103.33,
+    commission_status: 'draft',
+    price: 97,
+    is_available: true,
+    status: 'active',
+    image_url: null,
+    image_key: null,
+    options: [],
+  };
+  let submittedProduct;
+
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, (route) => route.abort());
+  await page.route(/pwa\.js$/, (route) => route.abort());
+  await page.route('**/js/dashboard.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../js/dashboard.js'),
+  }));
+  await page.route('**/js/admin-live.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../js/admin-live.js'),
+  }));
+  await page.route('**/public%20assets/js/config.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../public assets/js/config.js'),
+  }));
+  await page.route('**/public%20assets/js/api/api.js', (route) => route.fulfill({
+    path: require('path').resolve(__dirname, '../../public assets/js/api/api.js'),
+  }));
+  await page.route(/https:\/\/api\.foodbyk\.co\.za\//, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: corsHeaders });
+      return;
+    }
+    if (path === '/admin/products/17' && route.request().method() === 'PUT') {
+      submittedProduct = route.request().postDataJSON();
+      product = {
+        ...product,
+        base_price: submittedProduct.base_price,
+        selling_price: submittedProduct.base_price,
+        price: submittedProduct.base_price,
+        proposed_selling_price: 106.53,
+      };
+    }
+    const data = path === '/auth/me'
+      ? { id: 7, role: 'admin', full_name: 'Test Admin' }
+      : path === '/admin/categories'
+        ? [{ id: 1, name: 'Kota' }]
+        : path === '/admin/products' || path === '/admin/products/17'
+          ? path === '/admin/products' ? [product] : product
+          : [];
+    await route.fulfill({
+      headers: { ...corsHeaders, 'X-CSRF-Token': 'test-csrf-token' },
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data }),
+    });
+  });
+
+  await page.goto('/admin/menu-items.html', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#adminLoadingState')).toHaveCount(0);
+  const productCard = page.locator('#menuGrid .menu-card');
+  await expect(productCard).toContainText('Base R97.00 · Current R97.00');
+  await expect(productCard).toContainText('Draft proposal: R103.33 (not applied)');
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await expect(page.locator('#itemPrice')).toHaveValue('97');
+  await page.locator('#itemPrice').fill('100');
+  await page.locator('#menuForm button[type="submit"]').click();
+  await expect.poll(() => submittedProduct?.base_price).toBe(100);
+  expect(submittedProduct.price).toBeUndefined();
+  expect(submittedProduct.selling_price).toBeUndefined();
+});

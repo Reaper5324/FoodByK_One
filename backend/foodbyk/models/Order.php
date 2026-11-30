@@ -3,6 +3,15 @@
 class Order extends Model {
 
 protected static string $table = 'orders';
+private ?int $commissionConfigRevisionSnapshot = null;
+private ?string $commissionStatusSnapshot = null;
+private ?int $commissionRateBpsSnapshot = null;
+private ?int $baseSubtotalCentsSnapshot = null;
+private ?int $commissionGrossCentsSnapshot = null;
+private ?int $whatsappCostCentsSnapshot = null;
+private ?int $payfastPercentBpsSnapshot = null;
+private ?int $payfastFixedFeeCentsSnapshot = null;
+private ?string $commissionSourceSnapshot = null;
 
 const TYPE_COLLECTION = 'collection';
 const TYPE_DELIVERY   = 'delivery';
@@ -58,6 +67,54 @@ public function __construct(
 public function total(): float {
     $loyaltyDiscount = max(0.0, $this->loyalty_points_redeemed - $this->loyalty_points_refunded);
     return round(max(0.0, $this->subtotal + $this->delivery_fee - $this->locked_discount - $loyaltyDiscount), 2);
+}
+
+public function setCommissionSnapshot(
+    int $configRevision,
+    string $status,
+    int $rateBps,
+    int $baseSubtotalCents,
+    int $commissionGrossCents,
+    int $whatsappCostCents,
+    int $payfastPercentBps,
+    int $payfastFixedFeeCents,
+    string $source
+): void {
+    $this->commissionConfigRevisionSnapshot = $configRevision;
+    $this->commissionStatusSnapshot = $status;
+    $this->commissionRateBpsSnapshot = $rateBps;
+    $this->baseSubtotalCentsSnapshot = $baseSubtotalCents;
+    $this->commissionGrossCentsSnapshot = $commissionGrossCents;
+    $this->whatsappCostCentsSnapshot = $whatsappCostCents;
+    $this->payfastPercentBpsSnapshot = $payfastPercentBps;
+    $this->payfastFixedFeeCentsSnapshot = $payfastFixedFeeCents;
+    $this->commissionSourceSnapshot = $source;
+}
+
+public function payfastCostAssumptions(): array {
+    return [
+        'percent_bps' => $this->payfastPercentBpsSnapshot ?? 0,
+        'fixed_fee_cents' => $this->payfastFixedFeeCentsSnapshot ?? 0,
+        'source' => $this->commissionSourceSnapshot ?? 'launch_assumption',
+        'snapshot_available' => $this->commissionConfigRevisionSnapshot !== null,
+    ];
+}
+
+public function commissionRateBpsSnapshot(): int {
+    return $this->commissionRateBpsSnapshot ?? 0;
+}
+
+public function sellingPriceCentsForSnapshot(int $basePriceCents): int {
+    if ($this->commissionStatusSnapshot !== 'active') return $basePriceCents;
+    return CommissionService::calculateSellingPriceCents(
+        $basePriceCents,
+        $this->commissionRateBpsSnapshot ?? 0
+    );
+}
+
+public function updateCommissionTotals(int $baseSubtotalCents, int $commissionGrossCents): void {
+    $this->baseSubtotalCentsSnapshot = $baseSubtotalCents;
+    $this->commissionGrossCentsSnapshot = $commissionGrossCents;
 }
 
 public function isDelivery(): bool {
@@ -158,6 +215,15 @@ protected function toArray(): array {
         'address_id'              => $this->address_id,
         'distance_km'             => $this->distance_km,
         'delivery_fee'            => $this->delivery_fee,
+        'commission_config_revision' => $this->commissionConfigRevisionSnapshot,
+        'commission_status'        => $this->commissionStatusSnapshot,
+        'commission_rate_bps'      => $this->commissionRateBpsSnapshot,
+        'base_subtotal'            => $this->baseSubtotalCentsSnapshot === null ? null : CommissionService::formatCents($this->baseSubtotalCentsSnapshot),
+        'commission_gross_amount'  => $this->commissionGrossCentsSnapshot === null ? null : CommissionService::formatCents($this->commissionGrossCentsSnapshot),
+        'commission_whatsapp_cost_estimate' => $this->whatsappCostCentsSnapshot === null ? null : CommissionService::formatCents($this->whatsappCostCentsSnapshot),
+        'commission_payfast_percent_bps' => $this->payfastPercentBpsSnapshot,
+        'commission_payfast_fixed_fee_cents' => $this->payfastFixedFeeCentsSnapshot,
+        'commission_source'        => $this->commissionSourceSnapshot,
     ];
 }
 
@@ -183,6 +249,15 @@ protected static function fromRow(array $row): static {
     $o->address_id             = isset($row['address_id']) ? (int) $row['address_id'] : null;
     $o->distance_km            = (float) ($row['distance_km'] ?? 0);
     $o->delivery_fee           = (float) ($row['delivery_fee'] ?? 0);
+    $o->commissionConfigRevisionSnapshot = isset($row['commission_config_revision']) ? (int) $row['commission_config_revision'] : null;
+    $o->commissionStatusSnapshot = isset($row['commission_status']) ? (string) $row['commission_status'] : null;
+    $o->commissionRateBpsSnapshot = isset($row['commission_rate_bps']) ? (int) $row['commission_rate_bps'] : null;
+    $o->baseSubtotalCentsSnapshot = isset($row['base_subtotal']) ? CommissionService::moneyToCents($row['base_subtotal']) : null;
+    $o->commissionGrossCentsSnapshot = isset($row['commission_gross_amount']) ? CommissionService::moneyToCents($row['commission_gross_amount']) : null;
+    $o->whatsappCostCentsSnapshot = isset($row['commission_whatsapp_cost_estimate']) ? CommissionService::moneyToCents($row['commission_whatsapp_cost_estimate']) : null;
+    $o->payfastPercentBpsSnapshot = isset($row['commission_payfast_percent_bps']) ? (int) $row['commission_payfast_percent_bps'] : null;
+    $o->payfastFixedFeeCentsSnapshot = isset($row['commission_payfast_fixed_fee_cents']) ? (int) $row['commission_payfast_fixed_fee_cents'] : null;
+    $o->commissionSourceSnapshot = isset($row['commission_source']) ? (string) $row['commission_source'] : null;
     $o->created_at             = $row['created_at'] ?? null;
     $o->updated_at             = $row['updated_at'] ?? null;
     return $o;

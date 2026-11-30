@@ -98,6 +98,8 @@ $router->get('/staff/orders/{id}', [OrderController::class, 'staffShow'], $staff
     $router->get('/admin/products', [AdminController::class, 'products'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->get('/admin/promotions', [AdminController::class, 'promotions'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->get('/admin/settings', [AdminController::class, 'settings'], [new AuthMiddleware(), RoleMiddleware::admin()]);
+    $router->get('/admin/commission/config', [CommissionController::class, 'configuration'], [new AuthMiddleware(), RoleMiddleware::admin()]);
+    $router->get('/admin/commission/history', [CommissionController::class, 'history'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->get('/admin/customers', [AdminController::class, 'customers'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->put('/admin/customers/{id}', [AdminController::class, 'updateCustomer'], [new AuthMiddleware(), RoleMiddleware::admin(), new CsrfMiddleware()]);
     $router->post('/admin/staff', [AdminController::class, 'addStaff'], $admin);
@@ -111,6 +113,7 @@ $router->get('/staff/orders/{id}', [OrderController::class, 'staffShow'], $staff
     $router->put('/admin/promotions/{id}', [AdminController::class, 'updatePromotion'], $admin);
     $router->delete('/admin/promotions/{id}', [AdminController::class, 'removePromotion'], $admin);
     $router->put('/admin/settings', [AdminController::class, 'updateSettings'], $admin);
+    $router->put('/admin/commission/config', [CommissionController::class, 'updateConfiguration'], $admin);
     $router->get('/admin/categories', [AdminController::class, 'categories'], [new AuthMiddleware(), RoleMiddleware::admin()]);
     $router->post('/admin/categories', [AdminController::class, 'addCategory'], $admin);
     $router->put('/admin/categories/{id}', [AdminController::class, 'updateCategory'], $admin);

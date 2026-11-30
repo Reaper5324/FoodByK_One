@@ -259,10 +259,8 @@
 
     function filterSettings() {
       var query = search.value.trim().toLowerCase();
-      var form = document.getElementById('adminApiSettingsForm');
-      if (!form) return;
       var matches = 0;
-      form.querySelectorAll('.fbk-card').forEach(function (card) {
+      root.querySelectorAll('.fbk-card').forEach(function (card) {
         var heading = card.querySelector('.card-h')?.textContent.toLowerCase() || '';
         var headingMatch = query && heading.includes(query);
         var cardMatches = !query || Boolean(headingMatch);

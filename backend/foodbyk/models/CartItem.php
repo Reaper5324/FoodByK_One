@@ -27,8 +27,14 @@ public function getProduct(): ?Product {
 }
 
 public function getLineTotal(): float {
-    $extra = array_sum(array_map(static fn(array $option): float => (float) ($option['price_delta'] ?? 0), $this->customizations));
-    return round((($this->getProduct()?->price ?? 0) + $extra) * $this->quantity, 2);
+    $product = $this->getProduct();
+    if ($product === null) return round($this->getCustomizationTotal() * $this->quantity, 2);
+    $basePriceCents = CommissionService::moneyToCents($product->price);
+    if ($basePriceCents === null) throw new RuntimeException('Stored product price is invalid.');
+    $configuration = (new CommissionService())->currentConfiguration();
+    $unitPrice = (new CommissionService())->sellingPriceCents($basePriceCents, $configuration) / 100
+        + $this->getCustomizationTotal();
+    return round($unitPrice * $this->quantity, 2);
 }
 
 public function getCustomizationTotal(): float {

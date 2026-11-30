@@ -127,6 +127,8 @@ try {
         apiExpect(isset($product['id'], $product['name'], $product['price']), 'Public product records must include stable identifiers, names, and prices.');
         apiExpect(is_numeric($product['price']) && (float) $product['price'] >= 0, 'Public catalogue prices must be non-negative numeric values.');
         apiExpect(is_array($product['options'] ?? null), 'Public products must return product options as a list.');
+        apiExpect(!array_key_exists('base_price', $product) && !array_key_exists('commission_status', $product),
+            'Public product responses must not expose admin base-price or commission configuration fields.');
     }
 
     $categories = apiRequest('GET', '/categories');
@@ -142,6 +144,8 @@ try {
     apiExpect($unauthenticatedCart['status'] === 401, 'Cart data must require authentication.');
     $unauthenticatedAdmin = apiRequest('GET', '/admin/staff');
     apiExpect($unauthenticatedAdmin['status'] === 401, 'Admin data must require authentication.');
+    $unauthenticatedCommission = apiRequest('GET', '/admin/commission/config');
+    apiExpect($unauthenticatedCommission['status'] === 401, 'Commission configuration must require authentication.');
 
     $invalidRegistration = apiRequest('POST', '/auth/register', ['name' => 'Bad Input', 'email' => 'not-an-email', 'password' => 'weak']);
     apiExpect($invalidRegistration['status'] >= 400 && $invalidRegistration['status'] < 500, 'Invalid registration data must be rejected by the API.');
@@ -231,6 +235,54 @@ try {
     apiExpect($replayedAdminCode['status'] === 401, 'A successful admin login code must be single-use.');
     $adminMe = apiRequest('GET', '/auth/me', null, [], $adminCookieFile);
     apiExpect(($adminMe['json']['data']['role'] ?? null) === 'admin' && isset($adminMe['headers']['x-csrf-token']), 'Verified admin login must establish the normal authenticated, CSRF-protected session.');
+    $commissionConfig = apiRequest('GET', '/admin/commission/config', null, [], $adminCookieFile);
+    apiExpect(($commissionConfig['json']['success'] ?? false)
+        && ($commissionConfig['json']['data']['status'] ?? '') === 'draft'
+        && (int) ($commissionConfig['json']['data']['commission_rate_bps'] ?? 0) === 653,
+        'Admins must see the assumption-labeled draft commission configuration and derived rate.');
+    apiExpect(($commissionConfig['json']['data']['proposed_price_examples'][0]['proposed_selling_price'] ?? '') === '103.33',
+        'Admin commission examples must be returned by the backend using the approved cent-rounded rate.');
+    $commissionRevision = (int) ($commissionConfig['json']['data']['revision'] ?? 0);
+    $commissionUpdate = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => $commissionRevision,
+        'reference_base_subtotal' => '97.00',
+        'payfast_percent_bps' => 320,
+        'payfast_fixed_fee' => '2.00',
+        'whatsapp_per_order' => '1.02',
+        'reason' => 'Verify the launch assumption calculation',
+    ], [
+        'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $adminCookieFile);
+    apiExpect(($commissionUpdate['json']['success'] ?? false)
+        && (int) ($commissionUpdate['json']['data']['commission_rate_bps'] ?? 0) === 653
+        && ($commissionUpdate['json']['data']['status'] ?? '') === 'draft',
+        'Commission assumption updates must recalculate the flat rate without activating it.');
+    $staleCommissionUpdate = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => $commissionRevision,
+        'reference_base_subtotal' => '97.00',
+        'payfast_percent_bps' => 320,
+        'payfast_fixed_fee' => '2.00',
+        'whatsapp_per_order' => '1.02',
+        'reason' => 'Stale update must be rejected',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($staleCommissionUpdate['json']['success'] ?? true) === false,
+        'Commission updates must reject a stale expected revision.');
+    $blockedCommissionActivation = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => $commissionRevision + 1,
+        'reference_base_subtotal' => '97.00',
+        'payfast_percent_bps' => 320,
+        'payfast_fixed_fee' => '2.00',
+        'whatsapp_per_order' => '1.02',
+        'reason' => 'Activation gate must remain in place',
+        'status' => 'active',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($blockedCommissionActivation['json']['success'] ?? true) === false,
+        'Commission activation must remain blocked until settlement, allocation, and tax decisions are confirmed.');
+    $commissionHistory = apiRequest('GET', '/admin/commission/history', null, [], $adminCookieFile);
+    apiExpect(($commissionHistory['json']['success'] ?? false)
+        && (int) ($commissionHistory['json']['data'][0]['revision'] ?? 0) === $commissionRevision + 1,
+        'Admins must be able to read an audit history entry for each saved commission revision.');
     $enableAdminEmail2fa = apiRequest('PUT', '/admin/settings', ['admin_email_2fa_enabled' => true, 'delivery_enabled' => true], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -321,6 +373,8 @@ try {
     apiExpect($customerAdminAttempt['status'] === 403, 'Customer sessions must not access admin resources.');
     $customerProductAdminAttempt = apiRequest('GET', '/admin/products', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect($customerProductAdminAttempt['status'] === 403, 'Customer sessions must not access administrative product data.');
+    $customerCommissionAttempt = apiRequest('GET', '/admin/commission/config', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
+    apiExpect($customerCommissionAttempt['status'] === 403, 'Customer sessions must not access commission assumptions or history.');
     $profileAfterRejectedWrites = apiRequest('GET', '/auth/me', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect(($profileAfterRejectedWrites['json']['data']['full_name'] ?? '') === 'Integration Customer Updated',
         'Rejected CSRF attempts must not mutate customer profile data.');
@@ -338,6 +392,47 @@ try {
     $insertProduct = $pdo->prepare('INSERT INTO products (category_id, name, description, price, is_available, status) VALUES (?, ?, ?, ?, 1, ?)');
     $insertProduct->execute([$categoryId, 'Cart API check ' . bin2hex(random_bytes(4)), 'Temporary cart integration fixture.', $testProductPrice, 'active']);
     $productId = (int) $pdo->lastInsertId();
+    $adminProducts = apiRequest('GET', '/admin/products', null, ['Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    $adminProduct = null;
+    foreach ($adminProducts['json']['data'] ?? [] as $candidate) {
+        if ((int) ($candidate['id'] ?? 0) === $productId) $adminProduct = $candidate;
+    }
+    apiExpect(is_array($adminProduct)
+        && (float) ($adminProduct['base_price'] ?? -1) === $testProductPrice
+        && (float) ($adminProduct['selling_price'] ?? -1) === $testProductPrice
+        && isset($adminProduct['proposed_selling_price']),
+        'Admin products must distinguish stored base price, current selling price, and draft proposal.');
+    $basePriceUpdate = apiRequest('PUT', '/admin/products/' . $productId, [
+        'category_id' => $categoryId,
+        'name' => $adminProduct['name'],
+        'description' => $adminProduct['description'],
+        'base_price' => $testProductPrice,
+        'is_available' => true,
+        'status' => 'active',
+        'options' => [],
+    ], [
+        'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
+        'Origin: https://foodbyks.netlify.app',
+    ], $adminCookieFile);
+    apiExpect(($basePriceUpdate['json']['success'] ?? false)
+        && (float) ($basePriceUpdate['json']['data']['base_price'] ?? -1) === $testProductPrice,
+        'Admin product updates must accept an explicit base_price and preserve the original stored price.');
+    $sellingPriceWrite = apiRequest('PUT', '/admin/products/' . $productId, [
+        'category_id' => $categoryId,
+        'name' => $adminProduct['name'],
+        'description' => $adminProduct['description'],
+        'base_price' => $testProductPrice,
+        'selling_price' => 1,
+        'is_available' => true,
+        'status' => 'active',
+        'options' => [],
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($sellingPriceWrite['json']['success'] ?? true) === false,
+        'Admin writes must reject client-supplied calculated selling prices.');
+    $publicFixtureProduct = apiRequest('GET', '/products/' . $productId);
+    apiExpect((float) ($publicFixtureProduct['json']['data']['price'] ?? -1) === $testProductPrice
+        && !array_key_exists('base_price', $publicFixtureProduct['json']['data'] ?? []),
+        'Public product price must retain the customer selling-price contract without exposing base price.');
 
     $cartAdd = apiRequest('POST', '/cart/items', [
         'product_id' => $productId,

@@ -49,6 +49,36 @@ try {
         'Migration must configure a safe default booking window of 30 days.');
     databaseExpect((int) $pdo->query('SELECT admin_email_2fa_enabled FROM business_settings WHERE id = 1')->fetchColumn() === 0,
         'Admin email verification must be disabled by default.');
+    $commissionConfig = $pdo->query(
+        'SELECT status, commission_rate_bps, reference_base_subtotal, payfast_percent_bps,
+                payfast_fixed_fee, whatsapp_per_order, email_cost, source_label
+         FROM commission_configurations WHERE id = 1'
+    )->fetch();
+    databaseExpect($commissionConfig !== false
+        && $commissionConfig['status'] === 'draft'
+        && (int) $commissionConfig['commission_rate_bps'] === 653
+        && (float) $commissionConfig['reference_base_subtotal'] === 97.00
+        && (int) $commissionConfig['payfast_percent_bps'] === 320
+        && (float) $commissionConfig['payfast_fixed_fee'] === 2.00
+        && (float) $commissionConfig['whatsapp_per_order'] === 1.02
+        && (float) $commissionConfig['email_cost'] === 0.00
+        && $commissionConfig['source_label'] === 'launch_assumption',
+        'Migration must seed the approved commission assumptions as an inactive draft.');
+    foreach ([
+        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount'],
+        'order_items' => ['base_unit_price', 'commission_unit_amount', 'commission_rate_bps'],
+        'payments' => ['payfast_fee_reported', 'payfast_net_reported', 'payfast_fee_estimate', 'payfast_fee_source'],
+    ] as $table => $columns) {
+        $columnQuery = $pdo->prepare(
+            'SELECT IS_NULLABLE FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?'
+        );
+        foreach ($columns as $column) {
+            $columnQuery->execute([$table, $column]);
+            databaseExpect($columnQuery->fetchColumn() === 'YES',
+                "Migration must add the nullable commission snapshot field {$table}.{$column}.");
+        }
+    }
     databaseExpect((int) $pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'admin_login_challenges'")->fetchColumn() === 1,
         'Migration must create the expiring admin login challenge store.');
     $customerRoleId = (int) $pdo->query("SELECT id FROM roles WHERE role_name = 'customer'")->fetchColumn();

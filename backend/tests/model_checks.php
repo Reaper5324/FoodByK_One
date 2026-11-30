@@ -3,6 +3,8 @@
 require_once __DIR__ . '/../foodbyk/models/model.php';
 require_once __DIR__ . '/../foodbyk/models/Address.php';
 require_once __DIR__ . '/../foodbyk/models/Order.php';
+require_once __DIR__ . '/../foodbyk/models/OrderItem.php';
+require_once __DIR__ . '/../foodbyk/models/CommissionConfiguration.php';
 require_once __DIR__ . '/../foodbyk/models/Product.php';
 require_once __DIR__ . '/../foodbyk/models/Promotion.php';
 require_once __DIR__ . '/../foodbyk/services/AuthService.php';
@@ -11,6 +13,7 @@ require_once __DIR__ . '/../foodbyk/services/ProductOptionService.php';
 require_once __DIR__ . '/../foodbyk/services/InputValidator.php';
 require_once __DIR__ . '/../foodbyk/services/CartService.php';
 require_once __DIR__ . '/../foodbyk/services/CheckoutQuote.php';
+require_once __DIR__ . '/../foodbyk/services/CommissionService.php';
 
 function expect(bool $condition, string $message): void {
     if (!$condition) {
@@ -35,6 +38,25 @@ foreach (['-0.01', '1.001', '1e3', '100000.01', 'free'] as $invalidAmount) {
     expect(InputValidator::nonNegativeMoney($invalidAmount) === null, 'Invalid or over-precision currency values must be rejected.');
 }
 expect(InputValidator::nonNegativeMoney(1.005) === null, 'Floating currency values with more than two decimal places must be rejected.');
+expect(CommissionService::moneyToCents('97.00') === 9700, 'Commission inputs must convert decimal currency to integer cents.');
+expect(CommissionService::moneyToCents('1.001') === null, 'Commission inputs must reject fractional cents.');
+expect(CommissionService::calculateRateBps(9700, 320, 200, 102) === 653,
+    'The approved launch assumptions and R97 reference basket must derive a 653 bps flat rate.');
+foreach ([9700 => 10333, 15000 => 15980, 25000 => 26633] as $baseCents => $sellingCents) {
+    expect(CommissionService::calculateSellingPriceCents($baseCents, 653) === $sellingCents,
+        'Flat commission prices must use integer cents and half-up rounding.');
+}
+foreach ([9700 => 10333, 15000 => 15808, 25000 => 26138] as $baseCents => $totalCents) {
+    expect(CommissionService::costRecoveryIllustrationCents($baseCents, 320, 200, 102) === $totalCents,
+        'Basket-level cost-recovery illustrations must remain distinct from the flat item markup.');
+}
+$draftCommission = new CommissionConfiguration(status: 'draft', commission_rate_bps: 653);
+$activeCommission = new CommissionConfiguration(status: 'active', commission_rate_bps: 653);
+$pricing = new CommissionService();
+expect($pricing->sellingPriceCents(9700, $draftCommission) === 9700,
+    'Draft commission settings must not change customer prices.');
+expect($pricing->sellingPriceCents(9700, $activeCommission) === 10333,
+    'Active commission settings must calculate customer selling prices from base prices.');
 
 $quoteItems = [[
     'cart_item_id' => 7, 'product_id' => 3, 'product_name' => 'Burger', 'quantity' => 2,
@@ -47,8 +69,13 @@ $changedQuoteItems = $quoteItems;
 $changedQuoteItems[0]['unit_price'] = 26.50;
 expect($quoteFingerprint !== CheckoutQuote::fingerprint(4, Order::TYPE_COLLECTION, null, $changedQuoteItems, [], 57.00, 0.0, null, 0.0, 0.0, 0.0, 57.00),
     'A product price change must invalidate the previously reviewed checkout quote.');
+expect($quoteFingerprint !== CheckoutQuote::fingerprint(4, Order::TYPE_COLLECTION, null, $quoteItems, [], 55.00, 0.0, null, 0.0, 0.0, 0.0, 55.00, 1),
+    'A commission configuration revision change must invalidate a reviewed checkout quote.');
 
 $order = new Order(subtotal: 100.0, locked_discount: 15.0, delivery_fee: 10.0);
+$order->setCommissionSnapshot(1, 'draft', 653, 9700, 0, 102, 320, 200, 'launch_assumption');
+expect(!str_contains(json_encode($order, JSON_THROW_ON_ERROR), 'commission_config_revision'),
+    'Commission snapshots must not be exposed in customer or staff order JSON.');
 expect($order->total() === 95.0, 'Order total must apply the locked discount.');
 expect($order->canTransitionTo(Order::STATUS_ACCEPTED), 'Submitted order must be accepted.');
 expect(!$order->canTransitionTo(Order::STATUS_PAID), 'Submitted order cannot be paid directly.');
@@ -58,6 +85,10 @@ $paidOrder = new Order(status: Order::STATUS_PAID);
 expect(!$paidOrder->canTransitionTo(Order::STATUS_CANCELLED), 'The general state machine must not allow paid-order cancellation without the guarded refund workflow.');
 $preparingOrder = new Order(status: Order::STATUS_PREPARING);
 expect(!$preparingOrder->canTransitionTo(Order::STATUS_CANCELLED), 'Preparing-order cancellation must also go through the guarded refund workflow.');
+$orderItem = new OrderItem(product_name: 'Burger', unit_price: 103.33);
+$orderItem->setCommissionSnapshot(9700, 633, 653);
+expect(!str_contains(json_encode($orderItem, JSON_THROW_ON_ERROR), 'base_unit_price'),
+    'Base-price and commission line snapshots must not be exposed in customer or staff order JSON.');
 
 $address = new Address(latitude: -26.2041, longitude: 28.0473);
 expect($address->hasCoordinates(), 'Valid coordinates must be accepted.');

@@ -26,20 +26,28 @@ class CheckoutService {
         $minimumOrderAmount = $cartValidation['data']['minimum_order_amount'];
         $minimumOrderMet = $cartValidation['data']['minimum_order_met'];
         $minimumOrderEnforced = $cartValidation['data']['enforce_minimum_order'];
+        $commissionService = new CommissionService();
+        $commissionConfiguration = $commissionService->currentConfiguration();
 
         // Use current prices for the preview; submission saves a price snapshot.
         $subtotal = 0.0;
         $lineItems = [];
         foreach ($cartItems as $cartItem) {
             $product = $productsById[$cartItem->product_id];
-            $lineTotal = $cartItem->quantity * ($product->price + $cartItem->getCustomizationTotal());
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) return $this->failure('A menu item has an invalid base price.');
+            $sellingPriceCents = $commissionService->sellingPriceCents($basePriceCents, $commissionConfiguration);
+            $unitPrice = $sellingPriceCents / 100 + $cartItem->getCustomizationTotal();
+            $lineTotal = $cartItem->quantity * $unitPrice;
             $subtotal += $lineTotal;
             $lineItems[] = [
                 'cart_item_id' => $cartItem->id,
                 'product_id' => $cartItem->product_id,
                 'product_name' => $product->name,
                 'quantity' => $cartItem->quantity,
-                'unit_price' => $product->price + $cartItem->getCustomizationTotal(),
+                'unit_price' => $unitPrice,
+                'base_unit_price' => $basePriceCents / 100,
+                'commission_unit_amount' => ($sellingPriceCents - $basePriceCents) / 100,
                 'line_total' => $lineTotal,
                 'customizations' => $cartItem->customizations,
             ];
@@ -116,7 +124,8 @@ class CheckoutService {
             $discount,
             $redemption['data']['points_to_redeem'],
             $loyaltyDiscount,
-            $total
+            $total,
+            $commissionConfiguration->revision
         );
 
         return $this->success([
@@ -206,9 +215,14 @@ class CheckoutService {
         // Keep the advisory amount based on the paid cart subtotal before
         // promotions, so the customer sees the same basis as the admin setting.
         $subtotal = 0.0;
+        $commissionService = new CommissionService();
+        $commissionConfiguration = $commissionService->currentConfiguration();
         foreach ($cartItems as $item) {
             $product = $productsById[$item->product_id];
-            $subtotal += ($product->price + $item->getCustomizationTotal()) * $item->quantity;
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) return $this->failure('A menu item has an invalid base price.');
+            $sellingPriceCents = $commissionService->sellingPriceCents($basePriceCents, $commissionConfiguration);
+            $subtotal += ($sellingPriceCents / 100 + $item->getCustomizationTotal()) * $item->quantity;
         }
         $subtotal = round($subtotal, 2);
 

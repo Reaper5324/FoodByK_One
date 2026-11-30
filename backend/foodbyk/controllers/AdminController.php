@@ -55,6 +55,7 @@ class AdminController extends Controller {
         return $this->respond((new AdminSettingsService())->updateSettings($request->body));
     }
 
+
     public function categories(Request $request): Response {
         return $this->respond((new CategoryService())->listAll());
     }

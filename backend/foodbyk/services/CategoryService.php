@@ -140,7 +140,7 @@ class CategoryService {
         if (!$category) {
             return $this->failure('Category not found.');
         }
-        return $this->success(Product::findByCategory($categoryId, $search));
+        return (new ProductService())->listByCategory($categoryId, $search);
     }
 
     private function stringLength(string $value): int {

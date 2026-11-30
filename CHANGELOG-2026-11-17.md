@@ -17,3 +17,12 @@ This entry records repository changes made on 17 November 2026. It does not impl
 
 - `git diff --check` passed for the changes reviewed in this session.
 - The browser suite and CI workflow were not run for these documentation and styling changes.
+
+
+# operator Human
+
+Ok I need you guys to move a bit faster here
+codex - split the tasks between you, copilot and and anti gravity
+once codex does that
+all AIs start working on the tasks codex assigned you simulataneously
+approved go ahead

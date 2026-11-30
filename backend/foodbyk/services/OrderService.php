@@ -433,6 +433,8 @@ class OrderService {
             if ((int) $customerLock->fetchColumn() !== 1) {
                 throw new \Exception('This customer account is no longer active.');
             }
+            $commissionService = new CommissionService();
+            $commissionConfiguration = $commissionService->currentConfiguration(true);
 
             if ($fulfilmentType !== Order::TYPE_COLLECTION) {
                 throw new \Exception('Collection is the only available fulfilment option.');
@@ -479,6 +481,10 @@ class OrderService {
             );
 
             $subtotal = 0.0;
+            $baseSubtotalCents = 0;
+            $commissionGrossCents = 0;
+            $basePricesByProduct = [];
+            $sellingPricesByProduct = [];
             foreach ($cartItems as $cartItem) {
                 if ($cartItem->quantity > $cartSettings->max_item_quantity) {
                     throw new \Exception('A menu item quantity exceeds the limit of ' . $cartSettings->max_item_quantity . '. Reduce the quantity in your cart to continue.');
@@ -489,9 +495,27 @@ class OrderService {
                 }
                 $customizationValidation = (new ProductOptionService())->validateCartSelection($cartItem, true);
                 if (!$customizationValidation['success']) throw new \Exception($customizationValidation['error']);
-                $subtotal += ($product->price + $cartItem->getCustomizationTotal()) * $cartItem->quantity;
+                $basePriceCents = CommissionService::moneyToCents($product->price);
+                if ($basePriceCents === null) throw new \Exception('A menu item has an invalid base price.');
+                $sellingPriceCents = $commissionService->sellingPriceCents($basePriceCents, $commissionConfiguration);
+                $basePricesByProduct[$product->id] = $basePriceCents;
+                $sellingPricesByProduct[$product->id] = $sellingPriceCents;
+                $subtotal += ($sellingPriceCents / 100 + $cartItem->getCustomizationTotal()) * $cartItem->quantity;
+                $baseSubtotalCents += $basePriceCents * $cartItem->quantity;
+                $commissionGrossCents += ($sellingPriceCents - $basePriceCents) * $cartItem->quantity;
             }
             $subtotal = round($subtotal, 2);
+            $order->setCommissionSnapshot(
+                $commissionConfiguration->revision,
+                $commissionConfiguration->status,
+                $commissionConfiguration->commission_rate_bps,
+                $baseSubtotalCents,
+                $commissionGrossCents,
+                $commissionConfiguration->whatsapp_per_order_cents,
+                $commissionConfiguration->payfast_percent_bps,
+                $commissionConfiguration->payfast_fixed_fee_cents,
+                $commissionConfiguration->source_label
+            );
             if ($cartSettings->enforce_minimum_order && $subtotal < $cartSettings->minimum_order_amount) {
                 throw new \Exception('The minimum order is R' . number_format($cartSettings->minimum_order_amount, 2) . '. Add more items before placing your order.');
             }
@@ -515,7 +539,7 @@ class OrderService {
                         'product_id' => $item->product_id,
                         'product_name' => $productsById[$item->product_id]->name,
                         'quantity' => $item->quantity,
-                    'unit_price' => $productsById[$item->product_id]->price + $item->getCustomizationTotal(),
+                    'unit_price' => $sellingPricesByProduct[$item->product_id] / 100 + $item->getCustomizationTotal(),
                     ], $cartItems),
                     $order->delivery_fee
                 );
@@ -541,7 +565,9 @@ class OrderService {
                 'product_id' => $item->product_id,
                 'product_name' => $productsById[$item->product_id]->name,
                 'quantity' => $item->quantity,
-                'unit_price' => $productsById[$item->product_id]->price + $item->getCustomizationTotal(),
+                'unit_price' => $sellingPricesByProduct[$item->product_id] / 100 + $item->getCustomizationTotal(),
+                'base_unit_price' => $basePricesByProduct[$item->product_id] / 100,
+                'commission_unit_amount' => ($sellingPricesByProduct[$item->product_id] - $basePricesByProduct[$item->product_id]) / 100,
                 'customizations' => $item->customizations,
             ], $cartItems);
             $currentQuoteFingerprint = CheckoutQuote::fingerprint(
@@ -556,7 +582,8 @@ class OrderService {
                 $order->locked_discount,
                 $pointsToRedeem,
                 $loyaltyDiscount,
-                max(0.0, $order->subtotal + $order->delivery_fee - $order->locked_discount - $loyaltyDiscount)
+                max(0.0, $order->subtotal + $order->delivery_fee - $order->locked_discount - $loyaltyDiscount),
+                $commissionConfiguration->revision
             );
             if (preg_match('/^[a-f0-9]{64}$/D', $quoteFingerprint) !== 1
                 || !hash_equals($currentQuoteFingerprint, $quoteFingerprint)) {
@@ -598,8 +625,15 @@ class OrderService {
                     product_id: $cartItem->product_id,
                     quantity: $cartItem->quantity + (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0),
                     free_quantity: (int) ($freeQuantitiesByCartItem[$cartItem->id] ?? 0),
-                    unit_price: $product->price + $cartItem->getCustomizationTotal(),
+                    unit_price: $sellingPricesByProduct[$cartItem->product_id] / 100 + $cartItem->getCustomizationTotal(),
                     customization_json: $cartItem->customization_json
+                );
+                $basePriceCents = $basePricesByProduct[$cartItem->product_id];
+                $sellingPriceCents = $sellingPricesByProduct[$cartItem->product_id];
+                $orderItem->setCommissionSnapshot(
+                    $basePriceCents,
+                    $sellingPriceCents - $basePriceCents,
+                    $commissionConfiguration->commission_rate_bps
                 );
                 if (!$orderItem->save()) {
                     throw new \Exception('Unable to save order items.');
@@ -812,6 +846,8 @@ class OrderService {
                 }
 
                 $newSubtotal = 0.0;
+                $baseSubtotalCents = 0;
+                $commissionGrossCents = 0;
                 $bogoPromotion = $order->promotion_id ? Promotion::findById($order->promotion_id) : null;
                 if ($bogoPromotion) Promotion::attachTargets([$bogoPromotion]);
                 foreach ($adjustedItems as $adj) {
@@ -827,6 +863,9 @@ class OrderService {
                     $quantity = (int) $adj['quantity'];
                     $customizations = $adj['customizations'] ?? [];
                     $customizationTotal = array_sum(array_map(static fn(array $option): float => (float) $option['price_delta'], $customizations));
+                    $basePriceCents = CommissionService::moneyToCents($product->price);
+                    if ($basePriceCents === null) throw new \Exception('An adjusted menu item has an invalid base price.');
+                    $sellingPriceCents = $order->sellingPriceCentsForSnapshot($basePriceCents);
                     $freeQuantity = $bogoPromotion
                         && $bogoPromotion->discount_type === Promotion::TYPE_BUY_ONE_GET_ONE
                         && count($bogoPromotion->target_product_ids) === 1
@@ -838,16 +877,25 @@ class OrderService {
                         product_id: $product->id,
                         quantity: $quantity,
                         free_quantity: $freeQuantity,
-                        unit_price: $product->price + $customizationTotal,
+                        unit_price: $sellingPriceCents / 100 + $customizationTotal,
                         product_name: $product->name,
                         customization_json: json_encode($customizations, JSON_UNESCAPED_UNICODE)
+                    );
+                    $orderItem->setCommissionSnapshot(
+                        $basePriceCents,
+                        $sellingPriceCents - $basePriceCents,
+                        $order->commissionRateBpsSnapshot()
                     );
                     if (!$orderItem->save()) {
                         throw new \Exception('Unable to save adjusted items.');
                     }
-                    $newSubtotal += $quantity * ($product->price + $customizationTotal);
+                    $newSubtotal += $quantity * ($sellingPriceCents / 100 + $customizationTotal);
+                    $paidQuantity = $quantity - $freeQuantity;
+                    $baseSubtotalCents += $basePriceCents * $paidQuantity;
+                    $commissionGrossCents += ($sellingPriceCents - $basePriceCents) * $paidQuantity;
                 }
                 $order->subtotal = round($newSubtotal, 2);
+                $order->updateCommissionTotals($baseSubtotalCents, $commissionGrossCents);
 
                 if ($order->promotion_id) {
                     $promotionService = new PromotionService();

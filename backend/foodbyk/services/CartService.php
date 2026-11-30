@@ -50,7 +50,7 @@ class CartService {
                 if (!$stmt->execute([$customerId, $productId, $quantity, $customizationJson, $customizationHash])) return $this->failure('Unable to add item to cart.');
                 $item = CartItem::findById((int) $db->lastInsertId());
             }
-            return $item ? $this->success($item) : $this->failure('Unable to load cart item.');
+            return $item ? $this->success($this->cartItemData($item)) : $this->failure('Unable to load cart item.');
         });
     }
 
@@ -73,7 +73,7 @@ class CartService {
             // limit below the customer's current cart quantity.
             if ($quantity <= $item->quantity) {
                 $item->quantity = $quantity;
-                return $item->save() ? $this->success($item) : $this->failure('Unable to update cart.');
+                return $item->save() ? $this->success($this->cartItemData($item)) : $this->failure('Unable to update cart.');
             }
             $otherItems = $db->prepare('SELECT COALESCE(SUM(quantity), 0) FROM cart_items WHERE customer_id = ? AND product_id = ? AND id <> ?');
             $otherItems->execute([$customerId, (int) $lockedRow['product_id'], $cartItemId]);
@@ -86,7 +86,7 @@ class CartService {
                 return $this->failure('Your cart can contain up to ' . $settings->max_cart_items . ' items, including quantities.');
             }
             $item->quantity = $quantity;
-            return $item->save() ? $this->success($item) : $this->failure('Unable to update cart.');
+            return $item->save() ? $this->success($this->cartItemData($item)) : $this->failure('Unable to update cart.');
         });
     }
 
@@ -104,22 +104,29 @@ class CartService {
     public function view(int $customerId): array {
         $items = CartItem::findBy('customer_id', $customerId);
         $products = Product::findByIds(array_map(static fn(CartItem $item): int => $item->product_id, $items));
-        $items = array_map(static function (CartItem $item) use ($products): array {
+        $commissionService = new CommissionService();
+        $configuration = $commissionService->currentConfiguration();
+        $serializedItems = array_map(static function (CartItem $item) use ($products, $commissionService, $configuration): array {
             $product = $products[$item->product_id] ?? null;
+            $basePriceCents = $product ? CommissionService::moneyToCents($product->price) : null;
+            $unitPrice = $product && $basePriceCents !== null
+                ? $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100 + $item->getCustomizationTotal()
+                : $item->unit_price;
             return [
                 'id' => $item->id,
                 'product_id' => $item->product_id,
                 'name' => $product?->name ?? 'Unavailable menu item',
                 'quantity' => $item->quantity,
-                'unit_price' => $product ? $product->price + $item->getCustomizationTotal() : $item->unit_price,
-                'line_total' => $item->getLineTotal(),
+                'unit_price' => $unitPrice,
+                'line_total' => round($unitPrice * $item->quantity, 2),
                 'customizations' => $item->customizations,
             ];
         }, $items);
+        $total = round(array_sum(array_map(static fn(array $item): float => $item['line_total'], $serializedItems)), 2);
         return $this->success([
-            'items' => $items,
-            'total' => $this->getCartTotal($customerId),
-            'item_count' => array_sum(array_map(static fn(array $item): int => $item['quantity'], $items)),
+            'items' => $serializedItems,
+            'total' => $total,
+            'item_count' => array_sum(array_map(static fn(array $item): int => $item['quantity'], $serializedItems)),
             'limits' => [
                 'max_item_quantity' => BusinessSettings::current()->max_item_quantity,
                 'max_cart_items' => BusinessSettings::current()->max_cart_items,
@@ -129,7 +136,40 @@ class CartService {
 
     public function getCartTotal(int $customerId): float {
         $items = CartItem::findBy('customer_id', $customerId);
-        return round(array_sum(array_map(fn(CartItem $i) => $i->getLineTotal(), $items)), 2);
+        if ($items === []) return 0.0;
+        $products = Product::findByIds(array_map(static fn(CartItem $item): int => $item->product_id, $items));
+        $commissionService = new CommissionService();
+        $configuration = $commissionService->currentConfiguration();
+        $total = 0.0;
+        foreach ($items as $item) {
+            $product = $products[$item->product_id] ?? null;
+            $basePriceCents = $product ? CommissionService::moneyToCents($product->price) : null;
+            $unitPrice = $product && $basePriceCents !== null
+                ? $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100 + $item->getCustomizationTotal()
+                : $item->unit_price;
+            $total += $unitPrice * $item->quantity;
+        }
+        return round($total, 2);
+    }
+
+    private function cartItemData(CartItem $item): array {
+        $product = Product::findById($item->product_id);
+        $unitPrice = $item->unit_price;
+        if ($product !== null) {
+            $basePriceCents = CommissionService::moneyToCents($product->price);
+            if ($basePriceCents === null) throw new RuntimeException('Stored product price is invalid.');
+            $configuration = (new CommissionService())->currentConfiguration();
+            $unitPrice = (new CommissionService())->sellingPriceCents($basePriceCents, $configuration) / 100
+                + $item->getCustomizationTotal();
+        }
+        return [
+            'id' => $item->id,
+            'product_id' => $item->product_id,
+            'quantity' => $item->quantity,
+            'unit_price' => $unitPrice,
+            'line_total' => round($unitPrice * $item->quantity, 2),
+            'customizations' => $item->customizations,
+        ];
     }
 
     public function clear(int $customerId): array {
