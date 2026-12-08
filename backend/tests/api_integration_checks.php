@@ -270,33 +270,40 @@ try {
     apiExpect(($commissionConfig['json']['success'] ?? false)
         && ($commissionConfig['json']['data']['status'] ?? '') === 'draft'
         && ($commissionConfig['json']['data']['enabled'] ?? true) === false
-        && (int) ($commissionConfig['json']['data']['commission_rate_bps'] ?? 0) === 653,
-        'Admins must see the persisted commission percentage and disabled state.');
-    apiExpect(($commissionConfig['json']['data']['proposed_price_examples'][0]['proposed_selling_price'] ?? '') === '103.33',
-        'Admin commission examples must be returned by the backend using the approved cent-rounded rate.');
+        && ($commissionConfig['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
+        'Admins must see the persisted Option B pricing mode and its disabled state.');
+    apiExpect(($commissionConfig['json']['data']['basket_recovery_examples'][0]['customer_total'] ?? '') === '103.33',
+        'Admin basket examples must use the configured full-payment cost-recovery formula.');
     $commissionRevision = (int) ($commissionConfig['json']['data']['revision'] ?? 0);
     $commissionUpdate = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision,
-        'commission_rate_bps' => 1000,
         'enabled' => true,
+        'pricing_mode' => 'basket_cost_recovery',
         'reference_base_subtotal' => '97.00',
         'payfast_percent_bps' => 320,
         'payfast_fixed_fee' => '2.00',
         'whatsapp_per_order' => '1.02',
-        'email_cost' => '0.25',
-        'reason' => 'Enable 10 percent menu commission',
+        'email_cost' => '0.00',
+        'reason' => 'Enable Option B basket cost recovery',
     ], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
     ], $adminCookieFile);
     apiExpect(($commissionUpdate['json']['success'] ?? false)
-        && (int) ($commissionUpdate['json']['data']['commission_rate_bps'] ?? 0) === 1000
+        && ($commissionUpdate['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery'
         && ($commissionUpdate['json']['data']['status'] ?? '') === 'active'
         && ($commissionUpdate['json']['data']['enabled'] ?? false) === true,
-        'An administrator must be able to set and enable a direct 10 percent commission rate.');
+        'An administrator must be able to enable the centrally configured Option B recovery assumptions.');
+    $flatModeRejected = apiRequest('PUT', '/admin/commission/config', [
+        'expected_revision' => $commissionRevision + 1,
+        'pricing_mode' => 'flat_commission',
+        'enabled' => true,
+        'reason' => 'Fixed per-item pricing is not supported for Option B',
+    ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
+    apiExpect(($flatModeRejected['json']['success'] ?? true) === false,
+        'The admin API must reject fixed per-item commission mode.');
     $staleCommissionUpdate = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision,
-        'commission_rate_bps' => 1500,
         'enabled' => true,
         'reason' => 'Stale update must be rejected',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
@@ -304,24 +311,22 @@ try {
         'Commission updates must reject a stale expected revision.');
     $disabledCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision + 1,
-        'commission_rate_bps' => 1500,
         'enabled' => false,
         'reason' => 'Verify commission can be disabled',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     apiExpect(($disabledCommission['json']['success'] ?? false)
         && ($disabledCommission['json']['data']['status'] ?? '') === 'draft'
-        && (int) ($disabledCommission['json']['data']['commission_rate_bps'] ?? 0) === 1500,
-        'Disabling commission must preserve the configured percentage without applying it to prices.');
+        && ($disabledCommission['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
+        'Disabling recovery must preserve Option B configuration without changing stored menu prices.');
     $reenabledCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision + 2,
-        'commission_rate_bps' => 1000,
         'enabled' => true,
-        'reason' => 'Restore 10 percent for price integration checks',
+        'reason' => 'Enable Option B for basket integration checks',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     apiExpect(($reenabledCommission['json']['success'] ?? false)
         && ($reenabledCommission['json']['data']['status'] ?? '') === 'active'
-        && (int) ($reenabledCommission['json']['data']['commission_rate_bps'] ?? 0) === 1000,
-        'Re-enabling commission must apply the new configured rate from base prices.');
+        && ($reenabledCommission['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
+        'Re-enabling recovery must retain the sole supported basket-level pricing mode.');
     $commissionHistory = apiRequest('GET', '/admin/commission/history', null, [], $adminCookieFile);
     apiExpect(($commissionHistory['json']['success'] ?? false)
         && (int) ($commissionHistory['json']['data'][0]['revision'] ?? 0) === $commissionRevision + 3,
@@ -448,7 +453,7 @@ try {
     }
     $minimumOrder = (float) $pdo->query('SELECT minimum_order_amount FROM business_settings WHERE id = 1')->fetchColumn();
     $testProductPrice = max(10.00, $minimumOrder + 1.00);
-    $testSellingPrice = round($testProductPrice * 1.10, 2);
+    $testSellingPrice = $testProductPrice;
     $createdProduct = apiRequest('POST', '/admin/products', [
         'category_id' => $categoryId,
         'name' => 'Cart API check ' . bin2hex(random_bytes(4)),
@@ -480,7 +485,7 @@ try {
     ], $adminCookieFile);
     apiExpect($secondCreatedProduct['status'] === 201 && ($secondCreatedProduct['json']['success'] ?? false)
         && (float) ($secondCreatedProduct['json']['data']['selling_price'] ?? -1) === 22.00,
-        'A second new menu item must use the same active commission setting.');
+        'A second new menu item must preserve the restaurant base price under active basket recovery.');
     $secondProductId = (int) ($secondCreatedProduct['json']['data']['id'] ?? 0);
     $adminProducts = apiRequest('GET', '/admin/products', null, ['Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $adminProduct = null;
@@ -491,7 +496,7 @@ try {
         && (float) ($adminProduct['base_price'] ?? -1) === $testProductPrice
         && (float) ($adminProduct['selling_price'] ?? -1) === $testSellingPrice
         && isset($adminProduct['proposed_selling_price']),
-        'Admin products must distinguish the unchanged base price from the commission-inclusive selling price.');
+        'Admin products must distinguish the unchanged base price from basket-adjusted checkout prices.');
     $basePriceUpdate = apiRequest('PUT', '/admin/products/' . $productId, [
         'category_id' => $categoryId,
         'name' => $adminProduct['name'],
@@ -523,26 +528,25 @@ try {
     $publicFixtureProduct = apiRequest('GET', '/products/' . $productId);
     apiExpect((float) ($publicFixtureProduct['json']['data']['price'] ?? -1) === $testSellingPrice
         && !array_key_exists('base_price', $publicFixtureProduct['json']['data'] ?? []),
-        'Public product price must include the commission and must not expose the base price.');
+        'Public product price must remain the menu base price and must not expose internal cost assumptions.');
 
     $liveCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $reenabledCommission['json']['data']['revision'],
-        'commission_rate_bps' => 1500,
         'enabled' => true,
+        'payfast_percent_bps' => 320,
         'reason' => 'Verify existing menu items reprice from base',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $repricedExistingProduct = apiRequest('GET', '/products/' . $productId);
     apiExpect(($liveCommission['json']['success'] ?? false)
-        && abs((float) ($repricedExistingProduct['json']['data']['price'] ?? -1) - round($testProductPrice * 1.15, 2)) < 0.001
+        && (float) ($repricedExistingProduct['json']['data']['price'] ?? -1) === $testProductPrice
         && (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn() === $testProductPrice,
-        'Changing the commission must immediately reprice an existing product without overwriting its base price.');
+        'Basket mode must retain base product prices in the menu and never apply a fixed item markup.');
     $restoreCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $liveCommission['json']['data']['revision'],
-        'commission_rate_bps' => 1000,
         'enabled' => true,
-        'reason' => 'Restore 10 percent for cart integration checks',
+        'reason' => 'Keep basket recovery enabled for checkout checks',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
-    apiExpect(($restoreCommission['json']['success'] ?? false), 'Commission integration fixture must restore the 10 percent setting.');
+    apiExpect(($restoreCommission['json']['success'] ?? false), 'Commission integration fixture must restore the launch basket assumptions.');
 
     $cartAdd = apiRequest('POST', '/cart/items', [
         'product_id' => $productId,
@@ -560,7 +564,7 @@ try {
     apiExpect((float) ($cartViewAfterAdd['json']['data']['items'][0]['unit_price'] ?? -1) === $testSellingPrice,
         'Client-supplied cart prices and ownership fields must not affect the server result.');
     apiExpect((float) ($cartViewAfterAdd['json']['data']['total'] ?? -1) === $testSellingPrice,
-        'Cart totals must use the exact commission-inclusive price returned by the menu.');
+        'Cart totals must use the exact basket-recovered price calculated by the backend.');
     $legacyFreeDeliveryValidation = apiRequest('POST', '/promotions/validate-cart', ['code' => $freeDeliveryCode], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -896,7 +900,10 @@ try {
         'Origin: https://foodbyks.netlify.app',
     ], $cookieFile);
     $currentQuoteBasePrice = (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn();
-    $currentQuoteSellingPrice = round($currentQuoteBasePrice * 1.10, 2);
+    $currentQuoteSubtotalCents = (int) round(($currentQuoteBasePrice + 20.00) * 100);
+    $currentQuoteNumerator = ($currentQuoteSubtotalCents + 302) * 10000;
+    $currentQuoteTotalCents = intdiv($currentQuoteNumerator, 9680)
+        + ($currentQuoteNumerator % 9680 === 0 ? 0 : 1);
     $quoteItemsByProduct = [];
     foreach (($quotePreview['json']['data']['items'] ?? []) as $quoteItem) {
         $quoteItemsByProduct[(int) ($quoteItem['product_id'] ?? 0)] = $quoteItem;
@@ -905,11 +912,11 @@ try {
     apiExpect(($quotePreview['json']['success'] ?? false) && is_string($quoteFingerprint)
         && preg_match('/^[a-f0-9]{64}$/D', $quoteFingerprint) === 1,
         'Checkout preview must return a current quote fingerprint.');
-    apiExpect((float) ($quoteItemsByProduct[$productId]['unit_price'] ?? -1) === $currentQuoteSellingPrice
-        && (float) ($quoteItemsByProduct[$secondProductId]['unit_price'] ?? -1) === 22.00
-        && (float) ($quotePreview['json']['data']['subtotal'] ?? -1) === round($currentQuoteSellingPrice + 22.00, 2)
-        && (float) ($quotePreview['json']['data']['total'] ?? -1) === round($currentQuoteSellingPrice + 22.00, 2),
-        'Checkout totals for multiple items must match their commission-inclusive menu prices.');
+    apiExpect(($quotePreview['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery'
+        && (float) ($quoteItemsByProduct[$productId]['unit_price'] ?? -1) >= $currentQuoteBasePrice
+        && (float) ($quoteItemsByProduct[$secondProductId]['unit_price'] ?? -1) >= 20.00
+        && (int) round((float) ($quotePreview['json']['data']['total'] ?? -1) * 100) === $currentQuoteTotalCents,
+        'Checkout preview must allocate one server-calculated basket recovery across original item prices.');
     $pdo->prepare('UPDATE products SET price = price + 1.00 WHERE id = ?')->execute([$productId]);
     $staleQuoteSubmit = apiRequest('POST', '/checkout/submit', [
         'fulfilment_type' => 'collection',
@@ -991,7 +998,6 @@ try {
     $snapshotQuery->execute([str_replace('T', ' ', $selectedSlot['start']), ...$raceCustomerIds, $productId, $secondProductId]);
     $orderSnapshots = $snapshotQuery->fetchAll();
     $currentBasePrice = (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn();
-    $snapshotSellingPrice = round($currentBasePrice * 1.10, 2);
     $orderSnapshotsByProduct = [];
     foreach ($orderSnapshots as $snapshot) {
         $orderSnapshotsByProduct[(int) $snapshot['product_id']] = $snapshot;
@@ -999,33 +1005,44 @@ try {
     $secondSnapshot = $orderSnapshotsByProduct[$secondProductId] ?? null;
     $orderSnapshot = $orderSnapshotsByProduct[$productId] ?? null;
     $expectedOrderBaseTotal = round($currentBasePrice + 20.00, 2);
-    $expectedOrderTotal = round($snapshotSellingPrice + 22.00, 2);
+    $expectedOrderNumerator = ((int) round($expectedOrderBaseTotal * 100) + 302) * 10000;
+    $expectedOrderTotalCents = intdiv($expectedOrderNumerator, 9680)
+        + ($expectedOrderNumerator % 9680 === 0 ? 0 : 1);
+    $expectedOrderTotal = $expectedOrderTotalCents / 100;
+    $snapshotItemFinalCents = array_sum(array_map(
+        static fn(array $row): int => (int) round((float) $row['unit_price'] * (int) $row['quantity']),
+        $orderSnapshots
+    ));
+    $snapshotRecoveryCents = array_sum(array_map(
+        static fn(array $row): int => (int) round((float) $row['commission_unit_amount'] * (int) $row['quantity']),
+        $orderSnapshots
+    ));
     apiExpect(count($orderSnapshots) === 2
         && $orderSnapshot !== null
         && $secondSnapshot !== null
-        && (int) $orderSnapshot['commission_rate_bps'] === 1000
+        && (int) $orderSnapshot['commission_rate_bps'] === 0
         && (float) $orderSnapshot['base_unit_price'] === $currentBasePrice
-        && (float) $orderSnapshot['unit_price'] === $snapshotSellingPrice
-        && (float) $orderSnapshot['commission_unit_amount'] === round($snapshotSellingPrice - $currentBasePrice, 2)
-        && (int) $orderSnapshot['item_rate_bps'] === 1000
+        && (float) $orderSnapshot['unit_price'] >= $currentBasePrice
+        && (int) $orderSnapshot['item_rate_bps'] === 0
         && (float) $secondSnapshot['base_unit_price'] === 20.00
-        && (float) $secondSnapshot['unit_price'] === 22.00
-        && (float) $secondSnapshot['commission_unit_amount'] === 2.00
-        && (int) $secondSnapshot['item_rate_bps'] === 1000
+        && (float) $secondSnapshot['unit_price'] >= 20.00
+        && (int) $secondSnapshot['item_rate_bps'] === 0
         && (float) $orderSnapshot['base_subtotal'] === $expectedOrderBaseTotal
         && (float) $orderSnapshot['commission_gross_amount'] === round($expectedOrderTotal - $expectedOrderBaseTotal, 2)
-        && (float) $orderSnapshot['commission_email_cost_estimate'] === 0.25
+        && (float) $orderSnapshot['commission_email_cost_estimate'] === 0.00
         && (float) $orderSnapshot['payment_amount'] === $expectedOrderTotal
-        && (float) $orderSnapshot['subtotal'] === $expectedOrderTotal,
-        'Multi-item checkout must persist commission-inclusive item, order, cost, and payment snapshots from server-calculated prices.');
+        && (float) $orderSnapshot['subtotal'] === $expectedOrderTotal
+        && $snapshotItemFinalCents === $expectedOrderTotalCents
+        && $snapshotRecoveryCents === (int) round(($expectedOrderTotal - $expectedOrderBaseTotal) * 100),
+        'Multi-item checkout must persist reconciled basket allocations, original-price snapshots, and the matching PayFast amount.');
     $historicalOrderId = (int) $orderSnapshot['id'];
     $historicalSubtotal = (float) $orderSnapshot['subtotal'];
     $historicalItemPrice = (float) $orderSnapshot['unit_price'];
     $historicalRateChange = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $restoreCommission['json']['data']['revision'],
-        'commission_rate_bps' => 1500,
         'enabled' => true,
-        'reason' => 'Verify historical order pricing remains fixed',
+        'payfast_percent_bps' => 350,
+        'reason' => 'Verify historical basket order pricing remains fixed',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $historicalOrderQuery = $pdo->prepare(
         'SELECT o.subtotal, oi.unit_price
@@ -1042,11 +1059,11 @@ try {
         'Changing current commission settings must not recalculate historical order or item prices.');
     $restoreCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $historicalRateChange['json']['data']['revision'],
-        'commission_rate_bps' => 1000,
         'enabled' => true,
-        'reason' => 'Restore 10 percent after historical-order test',
+        'payfast_percent_bps' => 320,
+        'reason' => 'Restore launch assumptions after historical-order test',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
-    apiExpect(($restoreCommission['json']['success'] ?? false), 'Commission integration fixture must restore the 10 percent setting.');
+    apiExpect(($restoreCommission['json']['success'] ?? false), 'Commission integration fixture must restore the launch basket assumptions.');
     $pdo->prepare('UPDATE business_settings SET max_orders_per_slot = ?, max_advance_booking_days = ? WHERE id = 1')->execute([$originalCapacity, $originalAdvance]);
 
     $clearFirstCart = apiRequest('DELETE', '/cart', null, [
@@ -1063,7 +1080,6 @@ try {
     $basketModeConfig = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $restoreCommission['json']['data']['revision'],
         'pricing_mode' => 'basket_cost_recovery',
-        'commission_rate_bps' => 1000,
         'enabled' => true,
         'reason' => 'Exercise basket-level cost recovery checkout',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
@@ -1087,7 +1103,7 @@ try {
         + ($basketNumerator % 9680 === 0 ? 0 : 1);
     apiExpect(($basketCart['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery'
         && abs((float) ($basketCart['json']['data']['total'] ?? -1) - $expectedBasketTotalCents / 100) < 0.001,
-        'Basket cart pricing must use the discounted food subtotal, fixed costs, and percentage cost recovery.');
+        'Basket cart pricing must use the original paid subtotal, fixed costs, and percentage cost recovery.');
     $basketPreview = apiRequest('POST', '/checkout/preview', ['fulfilment_type' => 'collection'], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -1152,9 +1168,9 @@ try {
     $basketRateChange = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $basketModeConfig['json']['data']['revision'],
         'pricing_mode' => 'basket_cost_recovery',
-        'commission_rate_bps' => 1500,
         'enabled' => true,
-        'reason' => 'Verify basket commission rate does not stack',
+        'payfast_percent_bps' => 350,
+        'reason' => 'Verify basket recovery assumptions do not change historical orders',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $basketHistoricalCheck = $pdo->prepare(
         'SELECT o.subtotal, p.amount FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.id = ?'
@@ -1165,7 +1181,7 @@ try {
         && $basketHistoricalAfterChange !== false
         && (float) $basketHistoricalAfterChange['subtotal'] === $basketHistoricalTotal
         && (float) $basketHistoricalAfterChange['amount'] === $basketHistoricalTotal,
-        'Changing flat commission settings must not stack onto basket recovery or change a historical basket order.');
+        'Changing basket recovery assumptions must not change a historical basket order.');
 
     // Recreate the deletion fixture instead of reusing a stale cart item ID.
     $deleteCartAdd = apiRequest('POST', '/cart/items', ['product_id' => $productId, 'quantity' => 1], [

@@ -1,5 +1,5 @@
 -- Apply once after commission_system_upgrade.sql and commission_cost_snapshot_upgrade.sql.
--- Existing configuration stays in flat_commission mode and historical order/item rows remain unchanged.
+-- Option B becomes the sole current pricing mode. Existing order/item snapshots remain unchanged.
 
 ALTER TABLE commission_configurations
     ADD COLUMN pricing_mode ENUM('flat_commission','basket_cost_recovery')
@@ -19,3 +19,9 @@ ALTER TABLE order_items
     ADD COLUMN pricing_recovery_unit_amount DECIMAL(10,2) DEFAULT NULL,
     ADD COLUMN pricing_recovery_line_amount DECIMAL(10,2) DEFAULT NULL,
     ADD COLUMN pricing_final_line_total DECIMAL(10,2) DEFAULT NULL;
+
+-- Preserve draft/active state, payment assumptions, and old order snapshots;
+-- only change future pricing to the approved basket-level strategy.
+UPDATE commission_configurations
+SET pricing_mode = 'basket_cost_recovery', commission_rate_bps = 0
+WHERE id = 1;

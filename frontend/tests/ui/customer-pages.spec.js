@@ -47,7 +47,7 @@ test('cart loading placeholders do not remain beside real cart items', async ({ 
     await cartGate;
     await route.fulfill({
       contentType: 'application/json',
-      body: JSON.stringify({ success: true, data: { items: [
+      body: JSON.stringify({ success: true, data: { total: 89.99, items: [
         { id: 11, product_id: 1, quantity: 1, unit_price: 49.99 },
         { id: 12, product_id: 2, quantity: 2, unit_price: 20 },
       ] } }),

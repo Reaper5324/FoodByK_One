@@ -61,7 +61,7 @@ CREATE TABLE commission_configurations (
     id                         TINYINT UNSIGNED PRIMARY KEY,
     revision                   INT UNSIGNED NOT NULL DEFAULT 1,
     status                     ENUM('draft','active') NOT NULL DEFAULT 'draft',
-    pricing_mode               ENUM('flat_commission','basket_cost_recovery') NOT NULL DEFAULT 'flat_commission',
+    pricing_mode               ENUM('flat_commission','basket_cost_recovery') NOT NULL DEFAULT 'basket_cost_recovery',
     commission_rate_bps        INT UNSIGNED NOT NULL,
     reference_base_subtotal    DECIMAL(10,2) NOT NULL,
     payfast_percent_bps        INT UNSIGNED NOT NULL,
@@ -87,9 +87,9 @@ INSERT INTO commission_configurations (
     payfast_percent_bps, payfast_fixed_fee, whatsapp_per_order, email_cost,
     source_label, source_notes
 ) VALUES (
-    1, 1, 'draft', 653, 97.00, 320, 2.00, 1.02, 0.00,
+    1, 1, 'draft', 0, 97.00, 320, 2.00, 1.02, 0.00,
     'launch_assumption',
-    'Initial example rate from launch assumptions. Disabled by default; an administrator must configure and enable the approved percentage.'
+    'Basket-level Option B launch assumptions. Disabled by default; an administrator must review and enable this recovery configuration.'
 );
 
 CREATE TABLE commission_configuration_history (

@@ -266,6 +266,9 @@ class PaymentService {
                     throw new RuntimeException('Unable to record successful payment.');
                 }
                 $reportedFeeCents = $this->optionalPayFastAmountCents($itn['amount_fee'] ?? null, true);
+                // PayFast reports amount_fee as a negative deduction. Store
+                // costs as positive amounts so reports can add expenses.
+                if ($reportedFeeCents !== null) $reportedFeeCents = abs($reportedFeeCents);
                 $reportedNetCents = $this->optionalPayFastAmountCents($itn['amount_net'] ?? null);
                 $feeEstimateCents = null;
                 $feeSource = $reportedFeeCents === null ? null : 'payfast_reported';

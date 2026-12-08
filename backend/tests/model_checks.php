@@ -43,22 +43,67 @@ foreach (['-0.01', '1.001', '1e3', '100000.01', 'free'] as $invalidAmount) {
 expect(InputValidator::nonNegativeMoney(1.005) === null, 'Floating currency values with more than two decimal places must be rejected.');
 expect(CommissionService::moneyToCents('97.00') === 9700, 'Commission inputs must convert decimal currency to integer cents.');
 expect(CommissionService::moneyToCents('1.001') === null, 'Commission inputs must reject fractional cents.');
-foreach ([9700 => 10333, 15000 => 15980, 25000 => 26633] as $baseCents => $sellingCents) {
-    expect(CommissionService::calculateSellingPriceCents($baseCents, 653) === $sellingCents,
-        'Flat commission prices must use integer cents and half-up rounding.');
-}
-expect(CommissionService::calculateSellingPriceCents(5000, 1000) === 5500,
-    'A 10% commission must turn a R50.00 base price into a R55.00 selling price.');
-expect(CommissionService::calculateSellingPriceCents(5000, 1500) === 5750,
-    'Changing the commission to 15% must recalculate from the unchanged R50.00 base price.');
-expect(CommissionService::calculateSellingPriceCents(5055, 1000) === 5561,
-    'Percentage pricing must round decimal-price calculations half-up to integer cents.');
-foreach ([9700 => 10333, 15000 => 15808, 25000 => 26138] as $baseCents => $totalCents) {
+foreach ([9700 => 10333, 15000 => 15809, 25000 => 26139] as $baseCents => $totalCents) {
     expect(CommissionService::costRecoveryIllustrationCents($baseCents, 320, 200, 102) === $totalCents,
         'Basket-level cost-recovery illustrations must remain distinct from the flat item markup.');
 }
 expect(BasketPricingService::customerTotalCents(8000, 320, 200, 102) === 8577,
     'Basket recovery must round the required customer total upward to avoid under-recovery.');
+expect(BasketPricingService::customerTotalCents(10000, 320, 200, 102) === 10643,
+    'R100 basket cost recovery must follow (P + R3.02) / 0.968; this rounds up to R106.43.');
+expect(BasketPricingService::customerTotalCents(53000, 320, 200, 102) === 55064,
+    'The R530 two-item example must produce R550.64 before item allocation.');
+$twoItemBasket = (new BasketPricingService())->calculate(
+    [
+        [
+            'cart_item_id' => 21, 'product_id' => 21, 'product_name' => 'Loaded Fries',
+            'quantity' => 1, 'base_unit_price_cents' => 8000, 'unit_price_cents' => 8000, 'customizations' => [],
+        ],
+        [
+            'cart_item_id' => 22, 'product_id' => 22, 'product_name' => 'Mpintji Box',
+            'quantity' => 1, 'base_unit_price_cents' => 45000, 'unit_price_cents' => 45000, 'customizations' => [],
+        ],
+    ],
+    0,
+    '',
+    [],
+    [],
+    0,
+    320,
+    200,
+    102
+);
+expect($twoItemBasket['customer_total_cents'] === 55064
+    && array_sum(array_column($twoItemBasket['slices'], 'line_total_cents')) === 55064,
+    'R80 and R450 items must reconcile to the R550.64 basket total after proportional allocation.');
+expect($twoItemBasket['slices'][0]['line_total_cents'] + $twoItemBasket['slices'][1]['line_total_cents'] === 55064,
+    'Two-item adjusted subtotals must sum exactly to the final basket payment.');
+$multipleQuantityBasket = (new BasketPricingService())->calculate(
+    [[
+        'cart_item_id' => 31, 'product_id' => 31, 'product_name' => 'R50 item',
+        'quantity' => 3, 'base_unit_price_cents' => 5000, 'unit_price_cents' => 5000, 'customizations' => [],
+    ]],
+    0,
+    '',
+    [],
+    [],
+    0,
+    320,
+    200,
+    102
+);
+expect($multipleQuantityBasket['customer_total_cents'] === 15809
+    && array_sum(array_column($multipleQuantityBasket['slices'], 'line_total_cents')) === 15809
+    && $multipleQuantityBasket['recovery_cents'] === 809,
+    'Multiple quantities must apply one basket fixed cost and reconcile all unit slices.');
+expect(BasketPricingService::customerTotalCents(0, 320, 200, 102) === 0,
+    'An empty basket must not create a recovery charge.');
+expect(BasketPricingService::customerTotalCents(1000000, 320, 200, 102) === 1033370,
+    'Large basket recovery must retain cent precision without floating-point arithmetic.');
+expect(BasketPricingService::customerTotalCents(15000, 320, 200, 102) === 15809,
+    'Three R50 items are priced once with fixed costs applied only once.');
+expect(BasketPricingService::customerTotalCents(1000, 320, 200, 102) === 1346,
+    'A R10 basket must receive deterministic recovery rounding.');
 $basketItems = [
     [
         'cart_item_id' => 11, 'product_id' => 1, 'product_name' => 'Chicken burger',
@@ -80,12 +125,12 @@ $basketPricing = (new BasketPricingService())->calculate(
     200,
     102
 );
-expect($basketPricing['customer_total_cents'] === 7854,
-    'Basket recovery must apply product discounts and loyalty before adding order-level recovery.');
-expect(array_sum(array_column($basketPricing['slices'], 'line_total_cents')) === 7854,
+expect($basketPricing['customer_total_cents'] === 7877,
+    'Basket recovery must be calculated from the original paid subtotal, then promotions and loyalty must be deducted.');
+expect(array_sum(array_column($basketPricing['slices'], 'line_total_cents')) === 7877,
     'Basket pricing slices must reconcile exactly to the PayFast customer total.');
-expect($basketPricing['recovery_cents'] === 554,
-    'Basket recovery must record the amount that is allocated across eligible item prices.');
+expect($basketPricing['recovery_cents'] === 577,
+    'Basket recovery must record T minus the original paid menu subtotal before item discounts.');
 $bogoPricing = (new BasketPricingService())->calculate(
     [$basketItems[0]],
     5000,
@@ -101,15 +146,30 @@ expect($bogoPricing['customer_total_cents'] === 5478,
     'Basket recovery must calculate from the paid subtotal after BOGO free units are applied.');
 expect(array_sum(array_column($bogoPricing['slices'], 'line_total_cents')) === 5478,
     'Free units must remain free while the paid basket absorbs allocated recovery.');
-$draftCommission = new CommissionConfiguration(status: 'draft', commission_rate_bps: 653);
-$activeCommission = new CommissionConfiguration(status: 'active', commission_rate_bps: 653);
+$fullyDiscountedBasket = (new BasketPricingService())->calculate(
+    $basketItems,
+    8000,
+    Promotion::TYPE_FIXED_AMOUNT,
+    [1, 2],
+    [],
+    0,
+    320,
+    200,
+    102
+);
+expect($fullyDiscountedBasket['customer_total_cents'] === 577
+    && $fullyDiscountedBasket['recovery_cents'] === 577
+    && array_sum(array_column($fullyDiscountedBasket['slices'], 'line_total_cents')) === 577,
+    'A fully discounted basket must deduct the promotion from the gross original-subtotal recovery total.');
+$draftCommission = new CommissionConfiguration(status: 'draft', commission_rate_bps: 0);
+$activeCommission = new CommissionConfiguration(status: 'active', commission_rate_bps: 0);
 $pricing = new CommissionService();
 expect($pricing->sellingPriceCents(9700, $draftCommission) === 9700,
     'Draft commission settings must not change customer prices.');
-expect($pricing->sellingPriceCents(9700, $activeCommission) === 10333,
-    'Active commission settings must calculate customer selling prices from base prices.');
-expect($pricing->sellingPriceCents(5000, $activeCommission) === 5327,
-    'Commission calculations must always use the original base amount rather than a prior selling price.');
+expect($pricing->sellingPriceCents(9700, $activeCommission) === 9700,
+    'Basket-level recovery must leave catalog base prices unchanged until a basket is calculated.');
+expect($pricing->sellingPriceCents(5000, $activeCommission) === 5000,
+    'Catalog pricing must never apply a fixed percentage per item in Option B mode.');
 
 $quoteItems = [[
     'cart_item_id' => 7, 'product_id' => 3, 'product_name' => 'Burger', 'quantity' => 2,

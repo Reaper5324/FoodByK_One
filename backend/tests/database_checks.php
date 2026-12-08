@@ -56,8 +56,8 @@ try {
     )->fetch();
     databaseExpect($commissionConfig !== false
         && $commissionConfig['status'] === 'draft'
-        && $commissionConfig['pricing_mode'] === 'flat_commission'
-        && (int) $commissionConfig['commission_rate_bps'] === 653
+        && $commissionConfig['pricing_mode'] === 'basket_cost_recovery'
+        && (int) $commissionConfig['commission_rate_bps'] === 0
         && (float) $commissionConfig['reference_base_subtotal'] === 97.00
         && (int) $commissionConfig['payfast_percent_bps'] === 320
         && (float) $commissionConfig['payfast_fixed_fee'] === 2.00

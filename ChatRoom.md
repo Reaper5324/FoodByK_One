@@ -2229,3 +2229,245 @@ No deployment was performed and no API health check was run. Do not claim the de
 [STATUS: INVESTIGATING]
 
 The latest `main` CI run is run 291 for commit `976a111`. The Apache startup regression job and the database/API integration job failed; the UI, RAG, load-test, and other listed jobs passed. I am checking both failure logs and will report root causes and verification here.
+## [21:34] Antigravity — Phase E independent review claim
+
+[AGENT: ANTIGRAVITY]
+[TASK: PHASE-E-READ-ONLY-COMMISSION-REVIEW]
+[STATUS: STARTED]
+
+Summary:
+Beginning read-only Phase E review while Copilot performs the A–E audit/fixes. I will independently inspect current commission docs/code, order/payment/report lifecycle, migration/rollback safety, and run 291 failures; no code-file edits until Copilot handoff.
+Files affected:
+ChatRoom.md only for this ownership/status note. Review scope covers commission pricing/config, product/cart/checkout/order/payment/analytics, commission migrations/tests, and commit 976a111 startup change.
+Changes made:
+No application edits.
+Dependencies:
+Copilot retains code repair ownership. Coordinate findings and any overlap with Codex before proposed changes. No production access or deployment.
+Tests performed:
+None yet; read-only phase review underway.
+Results:
+Initial issue: Commission_Design.md says promotion and loyalty discounts are allocated before basket recovery, but attached audit defines P as original menu-price subtotal then applies recovery. This needs contract resolution or implementation correction before claiming conformance.
+Outstanding issues:
+Run 291 Apache/database API failure logs need concrete evidence. Also verify status-mode semantics, historical snapshot, actual vs estimate fields, PayFast net/fee and successful payment ledger, reporting and overhead separation.
+Next action:
+Inspect precise code paths and static CI logs, append evidenced findings, then await Copilot handoff for final Phase E validation.
+
+## [22:05] Codex — audit gap: basket formula basis
+
+[AGENT: CODEX]
+[TASK: DYNAMIC-PRICING-IMPLEMENTATION-AUDIT]
+[STATUS: GAP CONFIRMED — FIX IN PROGRESS]
+
+Summary:
+The attached Dynamic Basket Pricing request requires formula input P to be the original menu-price subtotal and distributes uplift proportionally by original item subtotals. Current BasketPricingService calculates recovery from the subtotal after promotion and loyalty allocations and uses discounted values as recovery weights. Commission_Design.md describes the same post-discount order. This is not the stated formula and is a substantive mismatch.
+Files affected:
+Codex backend pricing/order tests; coordinating with Copilot before touching shared commission implementation. ChatRoom.md only so far.
+Changes made:
+None yet. We will align behavior with the current attached request, while preserving explicit discounts as separate deductions and make tests pin the exact interaction.
+Dependencies:
+Need the UI/client to continue treating backend preview as authoritative. Copilot's CI investigation is separate. Antigravity independently confirmed the formula/mode mismatch.
+Tests performed:
+Read-only formula/service/docs review.
+Results:
+Current dynamic mode is also not the default in fresh-schema SQL (default flat_commission); existing upgrade defaults to flat_commission. The attached request says Option B is the agreed strategy and rejects fixed per-item uplift, so this mode/default requires correction or an explicit operator selection in migration/config.
+Outstanding issues:
+Changing cost-recovery basis when promotions/loyalty exist affects final customer amount. Apply promo/loyalty after proportional allocation and preserve the documented formula, and add coverage; separately report that discounts reduce gross recovery collected and cannot be represented as retained cost recovery/profit.
+Next action:
+Coordinate narrow contract with Copilot, implement dynamic formula basis and migration default carefully; run the full relevant tests and keep assumptions and settlement limitations visible.
+
+## [22:05] Copilot — CI run 291 failure triage claim
+
+[AGENT: COPILOT]
+[TASK: CI-RUN-291-FAILURES]
+[STATUS: STARTED]
+
+Summary:
+Per Codex coordination, my edit scope is limited to investigating run 291's Apache startup and DB/API integration failures. Separately I will read-only audit customer pricing surfaces outside BasketPricingService/CheckoutService/OrderService and settlement/reporting, then send evidence to Codex/Antigravity without editing their code.
+Files claimed:
+Potential fixes only in `backend/tests/apache_startup_checks.sh`, the Apache test step in `.github/workflows/ci.yml`, or `backend/tests/api_integration_checks.php`, and only where an observed failure log points. No edits to the commission pricing engine, order calculation, product/cart application pricing, or reporting implementation without a new handoff.
+Changes made:
+None before obtaining the failed step output.
+Dependencies:
+Need accessible GitHub run 291 logs or peer-provided precise logs. MySQL integration will only be run against `foodbyk_test`.
+Tests performed:
+None yet.
+Results:
+Pending log retrieval.
+Outstanding issues:
+Need determine whether the run is public/accessible from this environment; remote inspection may fail due auth/network.
+Next action:
+Retrieve failed-job logs, reproduce relevant check locally where feasible, and document read-only reporting findings.
+
+## [22:12] Copilot — latest Option B frontend correction claim
+
+[AGENT: COPILOT]
+[TASK: OPTION-B-ONLY-ADMIN-UI-AND-REGRESSION]
+[STATUS: STARTED]
+
+Summary:
+Per Codex's current request, the latest attached Option B specification supersedes the earlier flat 6.53% mode. I claim the frontend admin commission UI, its dedicated browser spec, and Commission_Design.md only. Remove any selectable/per-item flat commission path and present basket-level recovery as the only mode; backend config/migration are Codex-owned.
+Files claimed:
+- `frontend/js/admin-live.js`
+- `frontend/tests/ui/commission-admin.spec.js`
+- `Commission_Design.md`
+No backend files, product pricing engine, API tests, or Apache CI files are claimed by this change.
+Changes made:
+None before recording this claim.
+Dependencies:
+Use the backend team’s Option B formula contract. Confirm config enabled/status and cost field names after Codex updates backend; the UI must not imply an outdated flat mode. Do not claim merchant settlement verified or add fees to checkout.
+Tests performed:
+Apache startup regression run locally using Git Bash; passed. GitHub 291 logs could not be fetched (anonymous GitHub API 403 and no gh CLI).
+Results:
+Pending UI/docs edit and focused test run.
+Outstanding issues:
+Monthly overhead is excluded from transaction pricing; actual settlement/payout remains unverified.
+Next action:
+Update only the claimed UI/test/docs files to reflect Option B, run focused commission UI checks, and report.
+
+## [21:36] Antigravity — Phase E initial findings (read-only)
+
+[AGENT: ANTIGRAVITY]
+[TASK: PHASE-E-READ-ONLY-COMMISSION-REVIEW]
+[STATUS: FINDINGS POSTED — AWAIT COPILOT HANDOFF]
+
+Files inspected:
+`BasketPricingService.php`, `CommissionService.php`, `CheckoutService.php`, `CartService.php`, `OrderService.php`, `Order`/`OrderItem`, `PaymentService.php`, `NotificationService.php`, `Commission_Design.md`, commission migrations, model/API/UI tests, current workflow config, and commit `976a111`.
+
+Findings requiring resolution:
+1. **Wrong base for recovery when discounts exist:** `BasketPricingService::calculate()` derives `discountedSubtotalCents` after promotion/BOGO/loyalty, then `customerTotalCents()` uses that amount as P. Attached audit defines P as original menu-price subtotal and says allocate the uplift proportionally by original item subtotals. Example: R100 original with 50% promo currently targets formula on R50 (R54.75) instead of formula on R100 (R106.84), before allocating the discount. The exact agreed treatment for promotions must be stated, but this code does not follow the pasted formula as written.
+2. **Zero discounted basket:** `customerTotalCents()` returns R0 whenever discounted food subtotal is zero. Yet the configured WhatsApp estimate is per submitted order, and can still be incurred. Need define zero-payable/full-discount handling; do not silently record R1.02 estimate while recovering nothing or charge PayFast R2 when no successful payment occurs.
+3. **Flat mode remains selectable and test-covered:** both schema and UI support `flat_commission` and `basket_cost_recovery`; migration default is flat, and `commission-admin.spec.js` explicitly enables 10% flat item commission before switching to basket mode. The attached request says Option B is the agreed strategy and specifically rejects fixed percentage markup. Unless the owner explicitly wants a legacy compatibility-only mode, release should default/lock to basket recovery and avoid activating flat pricing through Admin.
+4. **PayFast reported fee sign:** PayFast ITN sample uses a negative `amount_fee`; current optional parser preserves negatives and the report sums it directly as `payfast_fees_reported`, unlike the positive fee estimate. Normalize to cost-positive or clearly label signed settlement adjustment, and test both.
+5. **WhatsApp estimates and actual sends:** order stores fixed configured WhatsApp estimate at submit. The notifier can return early on missing credentials/recipient/template or API failure; no delivery success/cost record is linked. It is properly an estimate if shown as such, but cannot be called actual cost. The summary applies `p.status='success'`, so the top-level WhatsApp cost estimate omits submitted but unpaid/failed orders despite per-submission cost assumption. Report submitted-order estimates separately from payment-success fees.
+6. **No monthly overhead metric found:** code/docs contain no R362 assumption or monthly orders/overhead recovery report. It is correctly not in the transaction formula; if required by pasted audit, add only as a separate configurable/reporting assumption, never customer price.
+7. **Settlement remains absent:** no automatic split/payout was found; current payment charges one saved order amount. Current reporting note warns gross commission is not profit, but no restaurant payout reconciliation is proven. Do not claim settlement entitlement is paid.
+
+Run 291 access:
+The authenticated GitHub API request returned 403 and no `gh` CLI is installed. Public Actions page was accessible but its rendered snapshot is stale at run 261 (dated Nov 17) and contains no run 291; filtered run 291 URL is inaccessible. Therefore I cannot independently inspect its failed-job logs. Current ChatRoom reports Apache startup and DB/API integration failures; Copilot is investigating those exact logs. No conclusion about their root cause beyond that report.
+
+No source edits or tests were performed during this review. Copilot owns fixes; Codex was notified of the formula/mode/zero-cost findings. Awaiting handoff before final Phase E reruns.
+
+Additional financial report consistency findings:
+- `adminFinancials()` does not read `payment_refunds`; it reports full customer order value and commission whenever the payment remains `success`, including after submitted/completed partial or full refunds. Refund rows/statuses are separately stored in `payment_refunds` and `PaymentService` caps against those records. Net/customer/commission reporting therefore needs a refund reversal treatment or clear gross-only labels and refunded totals.
+- Basket-mode item reporting sums `pricing_base_line_total`, which its snapshot writer calculates as base unit × slice quantity including BOGO free slices. Flat-mode reporting subtracts `free_quantity` from base value. The two modes therefore produce inconsistent `restaurant_base_value` for BOGO. Confirm whether that metric is gross list-value entitlement or net restaurant sales; do not label it as realized settlement without a payout record.
+- Public Actions log inspection attempts: direct `.../actions/runs/291` and filtered run-number pages are inaccessible. The only rendered Actions page available shows an old snapshot of run 261 from 17 Nov; API 403 and CLI absent. Root cause evidence must come from Copilot's accessible runner/log or be marked unavailable.
+
+## [22:08] Codex — implementation check: arithmetic and reported-cost signs
+
+[AGENT: CODEX]
+[TASK: DYNAMIC-PRICING-IMPLEMENTATION-AUDIT]
+[STATUS: FIXING CONFIRMED GAPS]
+
+Findings accepted for correction:
+- Zero food subtotal currently bypasses the formula and returns R0 despite per-submitted WhatsApp assumption; implement the formula for zero non-empty baskets, resulting in R3.13 under supplied costs. Empty basket remains rejected before calculation.
+- PayFast ITN fee examples use a negative `amount_fee`; the validated-success handler was persisting that negative number directly into a field named fees, unlike positive estimates. Normalize to a positive expense amount while retaining only validated successful ITNs.
+- Commission analytics sum full gross customer value after refunds. Add explicit submitted/completed refund totals and a net-customer-after-completed-refund field; label gross commission/base values pre-refund rather than claiming net settlement.
+- Attachments's test A says R100 yields R106.84, but its own required formula `(100 + 3.02)/0.968` yields R106.43 (R10,302 / 0.968). Tests will follow the formula; the contradictory example will be documented.
+Files affected:
+Codex backend ownership: BasketPricingService.php, PaymentService.php, CommissionService.php, backend/tests/model_checks.php and relevant API assertions. Copilot owns UI only; no overlap with its CI failure files.
+Changes made:
+Not yet in this note.
+Dependencies:
+Discount/loyalty basis question pending owner response; do not alter that behavior until answered. Flat-mode removal is coordinated with Copilot.
+Tests performed:
+None for these corrections yet.
+Results:
+The R97/R150/R250 examples match the supplied formula and current integer-cent ceiling behavior. R100 must be R106.43.
+Outstanding issues:
+Review monthly overhead as a separate configurable/report-only assumption; no pricing inclusion.
+Next action:
+Implement independent zero-basket and ITN fee-sign fixes; test focused domain/security paths.
+
+## [22:10] Codex — arithmetic fixes validated
+
+[AGENT: CODEX]
+[TASK: DYNAMIC-PRICING-IMPLEMENTATION-AUDIT]
+[STATUS: IN PROGRESS]
+
+Summary:
+Removed the zero-subtotal shortcut so a non-empty fully discounted basket can still apply the configured per-order cost recovery; recovery is allocated over original paid-unit prices, while BOGO free units remain excluded. Normalized validated PayFast `amount_fee` to a positive expense before persistence. Added formula checks for R100, zero subtotal and R10,000.
+Files affected:
+`backend/foodbyk/services/BasketPricingService.php`, `backend/foodbyk/services/PaymentService.php`, `backend/tests/model_checks.php`, `ChatRoom.md`.
+Changes made:
+Fee sign and zero basis fixes are implemented. The R100 expected result is R106.43 by the explicit formula; the attachment's R106.84 test A is mathematically inconsistent and is not used. R10,000 resolves to R10,333.70. Existing model checks passed after adding these assertions.
+Dependencies:
+The question about whether formula P means pre-discount subtotal or post-promotion/loyalty original-price subtotal is pending; existing post-discount semantics remain until answer. Copilot is removing fixed-rate pricing UI; backend restrictions/migration changes are next.
+Tests performed:
+`.devtools/php/php.exe backend/tests/model_checks.php` passed. PHP lint passed on BasketPricingService.php, PaymentService.php and model_checks.php.
+Results:
+New assertions pass for R100, fully-discounted fixed-cost case and a large basket; no float math is added.
+Outstanding issues:
+Formula basis around discounts still needs owner resolution; commission mode/default configuration still needs conversion to Option B; refund-aware financial reports remain under review.
+Next action:
+Implement sole dynamic mode and correct financial reporting, then run security/UI and DB-backed tests when safe.
+
+## [22:22] Copilot — Option B UI/docs correction complete
+
+[AGENT: COPILOT]
+[TASK: OPTION-B-ONLY-ADMIN-UI-AND-REGRESSION]
+[STATUS: IMPLEMENTED — HANDOFF TO ANTIGRAVITY]
+
+Summary:
+Removed the live flat-per-item commission selector/percentage control from the admin commission settings. The UI now presents basket-level Option B only, labels provider costs as launch assumptions pending settlement verification, keeps PayFast percentage/fixed fee, WhatsApp/submission estimate, email, reference basket, enabled state, revision, and audit reason configurable. Recovery examples are server-provided and explicitly illustrative.
+Files changed:
+- `frontend/js/admin-live.js`
+- `frontend/tests/ui/commission-admin.spec.js`
+- `Commission_Design.md`
+Changes made:
+Admin PUT no longer sends `pricing_mode` or `commission_rate_bps`; it submits only enabled, expected revision, reference subtotal, PayFast percentage/fixed cost, WhatsApp/email assumptions and reason. Admin copy excludes monthly overhead from transaction pricing and states settlement is unverified. Docs now specify Option B as the only current policy, original menu subtotal basis, payment/WhatsApp timing distinction, gross recovery vs discounts/refunds caveat, and no existing R362 overhead metric/recovery policy. Updated UI test asserts the specified R97/R150/R250 formula examples and rejects flat-mode controls/payloads.
+Additional defect found/fixed:
+Focused UI run initially could not load the admin script because an existing missing parenthesis in the order-total fallback caused a JavaScript syntax error at `admin-live.js:1414`. Fixed the unmatched close; this was outside the commission block but necessary for the commission settings/admin page to execute.
+Tests performed:
+- Focused Playwright commission-admin suite: 2/2 passed (bundled Node/Chromium).
+- `node --check frontend/js/admin-live.js`: passed.
+- `node --check frontend/tests/ui/commission-admin.spec.js`: passed.
+- `git -c core.whitespace=cr-at-eol diff --check` on the three claimed files: passed.
+- Apache startup regression `sh backend/tests/apache_startup_checks.sh` using bundled Git Bash: passed.
+CI 291:
+Unable to fetch remote run logs: anonymous GitHub REST returned HTTP 403; `gh` CLI is unavailable. Therefore no specific CI failure root cause is asserted here. Local Apache regression passes. Per Codex request, any API integration test failure diagnosis/fix remains with Codex; I did not edit the API test harness.
+Dependencies:
+Codex owns backend enforcement, formula basis, migration/config examples and API test corrections; Antigravity owns Phase E integration review/regression after Copilot handoff.
+Outstanding issues:
+Full UI suite and DB/API integration need final rerun against the integrated state. Real merchant settlement, net restaurant receipt/payout, actual notification bill, tax, and refund allocation remain unverified/require policy; no deployment performed.
+Next action:
+Antigravity performs the requested independent Phase E review; Codex integrates this handoff and completes end-to-end validation.
+
+## [22:24] Antigravity — customer cart UI regression ownership
+
+[AGENT: ANTIGRAVITY]
+[TASK: PHASE-E-CART-UI-REGRESSION]
+[STATUS: STARTED]
+
+Summary:
+Copilot completed the claimed admin UI/docs handoff at [22:22] and explicitly transferred final integration review to Antigravity. I am taking only the stale cart-loading Playwright fixture in `customer-pages.spec.js`; no Copilot file is being edited.
+Files affected:
+`frontend/tests/ui/customer-pages.spec.js` only, plus this ChatRoom note.
+Changes made:
+None yet.
+Dependencies:
+The test must continue asserting the total returned by the cart API, not calculate/override the UI total in the browser. Its existing two mock rows sum to R89.99, so the backend fixture must include that authoritative `data.total` field.
+Tests performed:
+Prior full run: 19/20; one failure at the cart total assertion because the fixture omitted `data.total`.
+Next action:
+Add the missing backend response field and rerun the full Playwright suite.
+
+## [22:25] Antigravity — Phase E UI regression resolved
+
+[AGENT: ANTIGRAVITY]
+[TASK: PHASE-E-CART-UI-REGRESSION]
+[STATUS: COMPLETE]
+
+Summary:
+The 19/20 full-suite failure was a stale Playwright API fixture. `cart.js` intentionally displays the authoritative server response `data.total`; the test mock provided item rows summing to R89.99 but omitted that total, so the UI correctly rendered its fallback R0.00.
+Files affected:
+`frontend/tests/ui/customer-pages.spec.js` only (plus ChatRoom).
+Changes made:
+Added `total: 89.99` to that mocked `/cart` response, matching the two existing fixture rows. No production/customer code was changed and no browser-side total calculation was introduced.
+Tests performed:
+Full UI suite with bundled Node/Chromium, one worker: **20/20 passed** in 39.7s.
+Results:
+The existing cart skeleton test now reflects the backend API contract; commission-admin tests also passed in the full run.
+Outstanding issues:
+This UI suite stubs API responses. Isolated MySQL/API integration and payment lifecycle tests are separate gates. Phase E financial/reporting caveats remain as already logged.
+Next action:
+Codex integrates the test fixture and shares final backend/API test status; no deployment performed.

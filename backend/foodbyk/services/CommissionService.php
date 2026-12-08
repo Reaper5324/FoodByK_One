@@ -35,6 +35,8 @@ class CommissionService {
         return $sign . intdiv($absolute, 100) . '.' . str_pad((string) ($absolute % 100), 2, '0', STR_PAD_LEFT);
     }
 
+    // Retained for historical flat-commission orders and database compatibility.
+    // Option B does not call this method for current menu or basket pricing.
     public static function calculateSellingPriceCents(int $basePriceCents, int $commissionRateBps): int {
         if ($basePriceCents < 0 || $commissionRateBps < 0 || $commissionRateBps >= 10000) {
             throw new InvalidArgumentException('Base price or commission rate is outside its supported range.');
@@ -55,7 +57,7 @@ class CommissionService {
 
         $denominator = 10000 - $payfastPercentBps;
         $numerator = ($baseSubtotalCents + $payfastFixedFeeCents + $whatsappPerOrderCents) * 10000;
-        return intdiv($numerator + intdiv($denominator, 2), $denominator);
+        return intdiv($numerator, $denominator) + ($numerator % $denominator === 0 ? 0 : 1);
     }
 
     public function currentConfiguration(bool $lockForUpdate = false): CommissionConfiguration {
@@ -67,27 +69,17 @@ class CommissionService {
     }
 
     public function sellingPriceCents(int $basePriceCents, CommissionConfiguration $configuration): int {
-        if ($configuration->status !== 'active') return $basePriceCents;
-        if ($configuration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY) return $basePriceCents;
-        return self::calculateSellingPriceCents($basePriceCents, $configuration->commission_rate_bps);
+        // Option B adjusts at basket level; catalog reads must never apply a
+        // per-item flat markup or repeatedly transform a saved base price.
+        return $basePriceCents;
     }
 
     public function adminConfiguration(): array {
         $configuration = $this->currentConfiguration();
         $data = $this->configurationData($configuration);
-        $data['commission_rate_percent'] = number_format($configuration->commission_rate_bps / 100, 2, '.', '');
         $data['enabled'] = $configuration->status === 'active';
         $data['pricing_mode'] = $configuration->pricing_mode;
         $data['payfast_percent'] = number_format($configuration->payfast_percent_bps / 100, 2, '.', '');
-        $data['proposed_price_examples'] = array_map(
-            static fn(int $baseCents): array => [
-                'base_price' => self::formatCents($baseCents),
-                'proposed_selling_price' => self::formatCents(
-                    self::calculateSellingPriceCents($baseCents, $configuration->commission_rate_bps)
-                ),
-            ],
-            self::DEFAULT_EXAMPLE_BASE_PRICES_CENTS
-        );
 
         $fixedCostsCents = $configuration->payfast_fixed_fee_cents + $configuration->whatsapp_per_order_cents;
         $feeFactor = 10000 - $configuration->payfast_percent_bps;
@@ -116,7 +108,7 @@ class CommissionService {
                     $configuration->whatsapp_per_order_cents
                 )),
             ],
-            [8000, 9700, 53000]
+            [9700, 15000, 25000, 53000]
         );
 
         return $this->success($data);
@@ -136,11 +128,55 @@ class CommissionService {
                     COALESCE(SUM(p.payfast_fee_reported), 0) AS payfast_fees_reported,
                     COALESCE(SUM(p.payfast_fee_estimate), 0) AS payfast_fees_estimated,
                     COALESCE(SUM(o.commission_whatsapp_cost_estimate), 0) AS whatsapp_cost_estimate,
-                    COALESCE(SUM(o.commission_email_cost_estimate), 0) AS email_cost_estimate
+                    COALESCE(SUM(o.commission_email_cost_estimate), 0) AS email_cost_estimate,
+                    COALESCE(SUM(COALESCE(r.completed_refund_cents, 0)), 0) / 100 AS refunds_completed,
+                    COALESCE(SUM(COALESCE(r.pending_refund_cents, 0)), 0) / 100 AS refunds_pending,
+                    COALESCE(SUM(CASE WHEN o.pricing_mode = 'basket_cost_recovery'
+                        THEN GREATEST(0, o.subtotal + o.delivery_fee)
+                        ELSE GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
+                            - (o.loyalty_points_redeemed - o.loyalty_points_refunded))
+                    END), 0) AS customer_order_value_gross,
+                    COALESCE(SUM(GREATEST(0,
+                        CASE WHEN o.pricing_mode = 'basket_cost_recovery'
+                            THEN o.subtotal + o.delivery_fee
+                            ELSE o.subtotal + o.delivery_fee - o.locked_discount
+                                - (o.loyalty_points_redeemed - o.loyalty_points_refunded)
+                        END - COALESCE(r.completed_refund_cents, 0) / 100
+                    )), 0) AS customer_value_after_completed_refunds
              FROM orders o
              JOIN payments p ON p.order_id = o.id
+             LEFT JOIN (
+                SELECT payment_id,
+                       SUM(CASE WHEN status = 'completed' THEN amount_cents ELSE 0 END) AS completed_refund_cents,
+                       SUM(CASE WHEN status IN ('pending', 'submitted') THEN amount_cents ELSE 0 END) AS pending_refund_cents
+                FROM payment_refunds GROUP BY payment_id
+             ) r ON r.payment_id = p.id
              WHERE p.status = 'success' AND o.commission_status = 'active'"
         )->fetch();
+
+        // WhatsApp/email snapshots are per submitted order, whether payment
+        // later succeeds or fails. They remain estimates, not measured costs.
+        $submittedCostEstimates = $db->query(
+            "SELECT COUNT(*) AS submitted_orders,
+                    COALESCE(SUM(commission_whatsapp_cost_estimate), 0) AS whatsapp_cost_estimate,
+                    COALESCE(SUM(commission_email_cost_estimate), 0) AS email_cost_estimate
+             FROM orders WHERE commission_status = 'active'"
+        )->fetch();
+
+        $monthly = $db->query(
+            "SELECT COUNT(*) AS paid_orders_this_month
+             FROM orders o
+             JOIN payments p ON p.order_id = o.id
+             WHERE p.status = 'success'
+               AND o.commission_status = 'active'
+               AND o.created_at >= DATE_FORMAT(CURRENT_TIMESTAMP, '%Y-%m-01')
+               AND o.created_at < DATE_ADD(DATE_FORMAT(CURRENT_TIMESTAMP, '%Y-%m-01'), INTERVAL 1 MONTH)"
+        )->fetch();
+        $monthlyOverheadCents = 36200;
+        $paidOrdersThisMonth = (int) $monthly['paid_orders_this_month'];
+        $overheadPerOrderCents = $paidOrdersThisMonth > 0
+            ? intdiv($monthlyOverheadCents + $paidOrdersThisMonth - 1, $paidOrdersThisMonth)
+            : $monthlyOverheadCents;
 
         $items = $db->query(
             "SELECT oi.product_id, oi.product_name, oi.commission_rate_bps, o.pricing_mode,
@@ -163,7 +199,7 @@ class CommissionService {
         )->fetchAll();
 
         $orders = $db->query(
-            "SELECT o.id, o.status, o.created_at, o.commission_rate_bps,
+            "SELECT o.id, o.status, o.created_at, o.pricing_mode, o.commission_rate_bps,
                     o.base_subtotal, o.commission_gross_amount,
                     CASE WHEN o.pricing_mode = 'basket_cost_recovery'
                         THEN GREATEST(0, o.subtotal + o.delivery_fee)
@@ -182,16 +218,32 @@ class CommissionService {
 
         return $this->success([
             'paid_orders' => (int) $summary['paid_orders'],
+            'submitted_orders' => (int) $submittedCostEstimates['submitted_orders'],
             'restaurant_base_value' => (string) $summary['restaurant_base_value'],
             'commission_gross' => (string) $summary['commission_gross'],
-            'customer_order_value' => (string) $summary['customer_order_value'],
+            'commission_gross_before_refunds' => (string) $summary['commission_gross'],
+            'customer_order_value' => (string) $summary['customer_order_value_gross'],
+            'customer_order_value_gross' => (string) $summary['customer_order_value_gross'],
+            'customer_value_after_completed_refunds' => (string) $summary['customer_value_after_completed_refunds'],
+            'refunds_completed' => (string) $summary['refunds_completed'],
+            'refunds_pending' => (string) $summary['refunds_pending'],
             'payfast_fees_reported' => (string) $summary['payfast_fees_reported'],
             'payfast_fees_estimated' => (string) $summary['payfast_fees_estimated'],
-            'whatsapp_cost_estimate' => (string) $summary['whatsapp_cost_estimate'],
-            'email_cost_estimate' => (string) $summary['email_cost_estimate'],
+            'whatsapp_cost_estimate' => (string) $submittedCostEstimates['whatsapp_cost_estimate'],
+            'email_cost_estimate' => (string) $submittedCostEstimates['email_cost_estimate'],
+            'monthly_overhead_assumption' => self::formatCents($monthlyOverheadCents),
+            'paid_orders_this_month' => $paidOrdersThisMonth,
+            'monthly_overhead_recovery_per_order' => self::formatCents($overheadPerOrderCents),
+            'estimated_net_transaction_contribution' => self::formatCents(max(0,
+                (self::moneyToCents((string) $summary['commission_gross']) ?? 0)
+                - (self::moneyToCents((string) $summary['payfast_fees_reported']) ?? 0)
+                - (self::moneyToCents((string) $summary['payfast_fees_estimated']) ?? 0)
+                - (self::moneyToCents((string) $submittedCostEstimates['whatsapp_cost_estimate']) ?? 0)
+                - (self::moneyToCents((string) $submittedCostEstimates['email_cost_estimate']) ?? 0)
+            )),
             'commission_by_item' => $items,
             'recent_orders' => $orders,
-            'profit_note' => 'Commission is gross item-price uplift, not profit. Payment fees and recorded API-cost estimates are reported separately.',
+            'profit_note' => 'Gross base value and commission are pre-refund snapshots, not restaurant settlement or platform profit. Completed and pending refunds are listed separately. PayFast costs are reported or estimated; WhatsApp/email values are launch-assumption estimates per submitted order, not verified sends or billed expenses. Monthly overhead is excluded.',
         ]);
     }
 
@@ -212,10 +264,9 @@ class CommissionService {
             return $this->failure('A valid expected commission revision is required.');
         }
 
-        $rateBps = filter_var($input['commission_rate_bps'] ?? null, FILTER_VALIDATE_INT);
         $enabled = filter_var($input['enabled'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
-        if ($rateBps === false || $rateBps < 0 || $rateBps >= 10000 || $enabled === null) {
-            return $this->failure('Enter a commission percentage below 100% and choose whether commission is enabled.');
+        if ($enabled === null) {
+            return $this->failure('Choose whether basket cost recovery is enabled.');
         }
 
         $referenceCents = array_key_exists('reference_base_subtotal', $input)
@@ -243,11 +294,11 @@ class CommissionService {
             return $this->failure('Enter valid non-negative payment-cost assumptions and a positive reference subtotal.');
         }
         $pricingModeInput = $input['pricing_mode'] ?? null;
-        if ($pricingModeInput !== null && !in_array($pricingModeInput, [
-            BasketPricingService::MODE_FLAT_COMMISSION,
-            BasketPricingService::MODE_BASKET_COST_RECOVERY,
-        ], true)) {
-            return $this->failure('Choose either flat commission or basket-level cost recovery.');
+        if ($pricingModeInput !== null && $pricingModeInput !== BasketPricingService::MODE_BASKET_COST_RECOVERY) {
+            return $this->failure('Basket-level cost recovery is the only supported pricing mode.');
+        }
+        if (array_key_exists('commission_rate_bps', $input)) {
+            return $this->failure('Fixed per-item commission rates are not supported; configure basket-level cost recovery.');
         }
 
         $reason = $input['reason'] ?? null;
@@ -269,7 +320,6 @@ class CommissionService {
             }
 
             $before = $this->configurationData($current);
-            $pricingMode = $pricingModeInput ?? $current->pricing_mode;
             $nextRevision = $current->revision + 1;
             $update = $db->prepare(
                 'UPDATE commission_configurations
@@ -281,15 +331,15 @@ class CommissionService {
             $update->execute([
                 $nextRevision,
                 $enabled ? 'active' : 'draft',
-                $pricingMode,
-                $rateBps,
+                BasketPricingService::MODE_BASKET_COST_RECOVERY,
+                0,
                 self::formatCents($referenceCents ?? $current->reference_base_subtotal_cents),
                 $payfastPercentBps ?? $current->payfast_percent_bps,
                 self::formatCents($fixedFeeCents ?? $current->payfast_fixed_fee_cents),
                 self::formatCents($whatsappCents ?? $current->whatsapp_per_order_cents),
                 self::formatCents($emailCents ?? $current->email_cost_cents),
                 'admin_configured',
-                'Commission percentage set directly by an administrator; operational costs are tracked separately.',
+                'Basket-level costs are configured centrally; provider charges remain estimates until verified against settlement.',
                 $adminUserId > 0 ? $adminUserId : null,
             ]);
 
@@ -321,7 +371,6 @@ class CommissionService {
             'revision' => $configuration->revision,
             'status' => $configuration->status,
             'pricing_mode' => $configuration->pricing_mode,
-            'commission_rate_bps' => $configuration->commission_rate_bps,
             'reference_base_subtotal' => self::formatCents($configuration->reference_base_subtotal_cents),
             'payfast_percent_bps' => $configuration->payfast_percent_bps,
             'payfast_fixed_fee' => self::formatCents($configuration->payfast_fixed_fee_cents),

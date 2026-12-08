@@ -30,9 +30,9 @@ INSERT IGNORE INTO commission_configurations (
     payfast_percent_bps, payfast_fixed_fee, whatsapp_per_order, email_cost,
     source_label, source_notes
 ) VALUES (
-    1, 1, 'draft', 653, 97.00, 320, 2.00, 1.02, 0.00,
+    1, 1, 'draft', 0, 97.00, 320, 2.00, 1.02, 0.00,
     'launch_assumption',
-    'Initial example rate from launch assumptions. Disabled by default; an administrator must configure and enable the approved percentage.'
+    'Basket-level Option B launch assumptions. Disabled by default; an administrator must review and enable this recovery configuration.'
 );
 
 CREATE TABLE IF NOT EXISTS commission_configuration_history (
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS commission_configuration_history (
 ) ENGINE=InnoDB;
 
 ALTER TABLE products
-    MODIFY price DECIMAL(8,2) NOT NULL COMMENT 'Original base menu price; public selling price may include an active commission.';
+    MODIFY price DECIMAL(8,2) NOT NULL COMMENT 'Original restaurant base menu price; customer basket prices are calculated separately.';
 
 ALTER TABLE orders
     ADD COLUMN commission_config_revision INT UNSIGNED DEFAULT NULL,

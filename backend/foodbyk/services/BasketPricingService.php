@@ -7,18 +7,18 @@ final class BasketPricingService {
     public const ALGORITHM_VERSION = 'basket-cost-recovery-v1';
 
     public static function customerTotalCents(
-        int $discountedSubtotalCents,
+        int $originalPaidSubtotalCents,
         int $payfastPercentBps,
         int $payfastFixedFeeCents,
         int $whatsappCostCents
     ): int {
-        if ($discountedSubtotalCents < 0 || $payfastPercentBps < 0 || $payfastPercentBps >= 10000
+        if ($originalPaidSubtotalCents < 0 || $payfastPercentBps < 0 || $payfastPercentBps >= 10000
             || $payfastFixedFeeCents < 0 || $whatsappCostCents < 0) {
             throw new InvalidArgumentException('Basket recovery assumptions are outside their supported range.');
         }
-        if ($discountedSubtotalCents === 0) return 0;
+        if ($originalPaidSubtotalCents === 0) return 0;
         $denominator = 10000 - $payfastPercentBps;
-        $numerator = ($discountedSubtotalCents + $payfastFixedFeeCents + $whatsappCostCents) * 10000;
+        $numerator = ($originalPaidSubtotalCents + $payfastFixedFeeCents + $whatsappCostCents) * 10000;
         return intdiv($numerator, $denominator) + ($numerator % $denominator === 0 ? 0 : 1);
     }
 
@@ -70,8 +70,8 @@ final class BasketPricingService {
                 throw new InvalidArgumentException('Basket contains an invalid promotional quantity.');
             }
             $fulfilledQuantity = $quantity + $freeQuantity;
-            $originalSubtotalCents += $unitPriceCents * $fulfilledQuantity;
-            $originalMenuBaseCents += $basePriceCents * $fulfilledQuantity;
+            $originalSubtotalCents += $unitPriceCents * $quantity;
+            $originalMenuBaseCents += $basePriceCents * $quantity;
             for ($unit = 0; $unit < $fulfilledQuantity; $unit++) {
                 $isFree = $unit >= $quantity;
                 $units[] = [
@@ -130,15 +130,23 @@ final class BasketPricingService {
         }
 
         $discountedSubtotalCents = array_sum(array_column($units, 'discounted_unit_price_cents'));
-        $customerTotalCents = self::customerTotalCents(
-            $discountedSubtotalCents,
+        $originalPaidSubtotalCents = $originalSubtotalCents;
+        $grossCustomerTotalCents = self::customerTotalCents(
+            $originalPaidSubtotalCents,
             $payfastPercentBps,
             $payfastFixedFeeCents,
             $whatsappCostCents
         );
-        $recoveryCents = $customerTotalCents - $discountedSubtotalCents;
+        $recoveryCents = $grossCustomerTotalCents - $originalPaidSubtotalCents;
 
-        $recoveryWeights = array_column($units, 'discounted_unit_price_cents');
+        // Allocate recovery over the original paid item values so a 100%
+        // promotion/loyalty redemption cannot make per-order recovery
+        // impossible merely because its discounted weights are all zero.
+        // BOGO free units remain excluded and are never charged recovery.
+        $recoveryWeights = array_map(
+            static fn(array $unit): int => $unit['is_free'] ? 0 : $unit['original_unit_price_cents'],
+            $units
+        );
         foreach ($this->allocate($recoveryCents, $recoveryWeights) as $index => $amount) {
             $units[$index]['recovery_unit_cents'] = $amount;
         }
@@ -201,7 +209,11 @@ final class BasketPricingService {
             }
         }
 
-        if (array_sum(array_column($slices, 'line_total_cents')) !== $customerTotalCents
+        $customerTotalCents = array_sum(array_column($slices, 'line_total_cents'));
+        $effectivePromotionDiscountCents = $promotionType === Promotion::TYPE_BUY_ONE_GET_ONE
+            ? 0
+            : $promotionDiscountCents;
+        if ($customerTotalCents !== $grossCustomerTotalCents - $effectivePromotionDiscountCents - $loyaltyDiscountCents
             || $allocatedRecoveryCents !== $recoveryCents) {
             throw new LogicException('Basket allocation did not reconcile to the calculated customer total.');
         }

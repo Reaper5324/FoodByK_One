@@ -1,91 +1,121 @@
-# Menu Pricing and Basket Cost Recovery
+# Dynamic Basket-Level Cost Recovery (Option B)
 
-## Pricing modes
+## Agreed pricing rule
 
-The existing Admin Settings commission controls now select one of two persisted
-pricing modes. `flat_commission` preserves the earlier percentage uplift from a
-menu item's saved base price. `basket_cost_recovery` replaces that uplift while
-active; it does not stack a flat percentage on top.
+The customer pays a single backend-calculated basket amount. The platform does
+not add a separate transaction/service fee at checkout and does not apply a
+fixed percentage to every menu item. Original product prices remain stored as
+the restaurant's menu-price basis; each order snapshots both that basis and its
+proportionally allocated recovery. Existing orders keep their saved prices.
 
-In basket mode, menu pages label the listed amount as a starting price because
-the final item allocation depends on the customer's basket. Cart and checkout
-use server-calculated integer-cent prices. For a discounted food subtotal `P`,
-the target total is rounded up to the nearest cent:
+For original menu subtotal `P`, PayFast percentage assumption `r`, fixed
+successful-payment fee `b`, and staff WhatsApp cost assumption `w`, the launch
+estimate is:
 
+```text
+customer total = ceil_to_cent((P + b + w) / (1 - r))
+recovery       = customer total - P
 ```
-(P + fixed PayFast fee + WhatsApp cost) / (1 - PayFast percentage)
-```
 
-Promotion and loyalty discounts are allocated before recovery. The recovery is
-allocated proportionally across eligible paid units using deterministic
-largest-remainder allocation. Free units remain free. The allocated item totals
-reconcile exactly to the basket total, and the customer is never shown a
-separate recovery line. Menu starting prices are never rewritten.
+The current owner-provided launch assumptions are `r = 3.20%`, `b = R2.00`, and
+`w = R1.02`; customer email is R0.00. Thus the launch illustration is
+`(P + R3.02) / 0.968`. The fixed PayFast fee is incurred only after successful
+payment, while the WhatsApp assumption is per submitted order. The percentage
+is applied to the full customer payment in the estimate. Verify this basis and
+actual fee against merchant settlement records. The actual merchant fee
+structure, payment method mix, percentage basis, and fee timing are not yet
+verified against FoodByK settlement. These are configurable launch assumptions,
+not verified settlement amounts.
 
-Checkout submission rebuilds and validates the server quote fingerprint, stores
-the exact customer total in the order and payment rows, and persists the item
-price, base, discount, and recovery snapshots. Payment initiation derives its
-amount from that saved order total. Configuration changes affect future
-quotes/orders, not historical order values. Staff order adjustments on
-basket-priced orders use the saved order's pricing assumptions and recalculate
-the basket allocation before charging.
+The customer total is apportioned over original item subtotals by integer
+cents. Deterministic largest-remainder reconciliation ensures item allocations
+sum exactly to the basket amount; quantities are included in each item's
+weight. Do not calculate fixed costs independently for each item. The
+restaurant's original menu-price entitlement remains separately recorded and
+is not changed by a customer-price uplift. This record does not itself make a
+restaurant payout or settlement happen. The pricing basis is the original menu
+subtotal `P` from the report. Promotion discounts and loyalty redemptions are
+deducted from the gross recovery basket amount after it is calculated; BOGO
+free units remain R0.00 and are not allocated recovery. Staff adjustments
+recalculate the basket using the order's saved assumptions. Gross allocated
+recovery must not be presented as collected recovery after discounts or
+retained recovery after refunds.
 
-## Admin and financial records
+The report's examples are illustrative cost-recovery results:
 
-Administrators use the existing Settings page and `/admin/commission/config`
-endpoints to choose pricing mode, set/enable a flat commission percentage, and
-configure the payment-cost assumptions used by basket recovery. Updates are
-revision-checked, persisted, and audit-logged in
-`commission_configuration_history`; endpoints remain admin-only.
+| Original basket | Illustrative customer total |
+|---:|---:|
+| R97.00 | R103.33 |
+| R150.00 | R158.08 |
+| R250.00 | R261.38 |
 
-The financial report separates customer order value, restaurant base-price
-value, gross item commission or basket recovery, actual/reported PayFast fees,
-and estimated payment/WhatsApp/email costs. Basket recovery is not represented
-as profit. Per-order and per-item snapshots preserve the pricing method and
-calculated amounts for later review.
+Because the fixed costs are recovered over larger and smaller baskets by one
+formula, the effective uplift varies with the basket. The R97 reference is a
+synthetic launch assumption, not demand data or an average derived from dummy
+orders. Monthly hosting/domain overhead (approximately R362) is excluded from
+the transaction formula. No overhead recovery policy or monthly overhead
+recovery metric is currently implemented.
+
+## Order and payment integrity
+
+Cart and checkout totals are calculated by the backend from trusted product
+prices, quantities, eligible promotions/rewards, and the pricing assumptions
+applicable to the quote. Client-supplied prices and totals are not authoritative.
+Order submission revalidates the quote. The saved order/payment amount remains
+the one PayFast charge, ITN gross amount, and refund cap. Snapshots preserve the
+calculation version, original subtotal, recovery allocation, and payable total;
+configuration changes must not reprice saved or historical orders.
+
+PayFast-reported fee/net fields may be recorded only from a valid successful
+ITN. When unavailable, a payment fee is an estimate and must stay labeled as
+such. The WhatsApp amount is a per-submission estimate; the application does not
+yet persist successful message-delivery billing as actual spend. Do not add an
+estimated message expense to actual expenses or call gross recovery profit.
+No payout split is implemented. The settlement recipient, fee bearer, actual
+merchant terms/method mix, refund accounting, discount treatment, and tax
+handling require reconciliation against the merchant account and business
+policy.
+
+## Admin controls and reporting
+
+The admin Settings commission panel configures the basket recovery assumptions,
+reference basket, enabled/draft state, and audit reason. Configuration is
+revisioned and admin-only. It shows the cost-recovery examples and labels the
+provider values as launch estimates pending settlement verification.
+
+The admin financials view separates original restaurant base-price value,
+customer order value, gross allocated recovery, PayFast-reported fees,
+PayFast fee estimates, and WhatsApp/email estimates. Those amounts are not
+automatically a settlement statement or net platform margin. Generic sales
+charts still summarize successful customer charges; use the financials view for
+the separately labeled base/recovery breakdown. No monthly-overhead recovery
+or per-order overhead metric is currently implemented.
 
 ## Database rollout
 
-### Fresh database
+For a fresh database, apply `backend/foodbyk/database/migration.sql` using the
+normal deployment process.
 
-Run `backend/foodbyk/database/migration.sql` against a newly created database
-using the established deployment process. It includes the pricing-mode and
-order/item snapshot columns.
+For an existing database, the current rollout scripts are:
 
-### Existing database
+1. Back up the database and confirm the target and maintenance window.
+2. Apply `commission_system_upgrade.sql` and
+   `commission_cost_snapshot_upgrade.sql` once if their tables/columns are not
+   present.
+3. Apply `dynamic_basket_pricing_upgrade.sql` once for basket-pricing
+   configuration and order/item snapshots.
+4. Run schema, API and database tests against the disposable `foodbyk_test`
+   database before considering production rollout.
 
-1. Take and verify a restorable database backup.
-2. Confirm the target database and deployment window.
-3. If commission tables and snapshots are absent, apply
-   `backend/foodbyk/database/commission_system_upgrade.sql` once, followed by
-   `backend/foodbyk/database/commission_cost_snapshot_upgrade.sql` once.
-4. Apply `backend/foodbyk/database/dynamic_basket_pricing_upgrade.sql` once.
-   Existing configurations default to `flat_commission`; existing orders are
-   untouched.
-5. Verify the schema and run database/API checks against an isolated
-   `foodbyk_test` database before production rollout.
+Do not run migrations or rollback against production as part of local testing.
+Existing product prices and historical order/item prices must not be rewritten
+or backfilled with guessed recovery values. Confirm the target script versions
+against the current code before applying them; deployment/rollback remains an
+operator-controlled step.
 
-No product-price backfill is required. Existing `products.price` values remain
-the restaurant's base prices and are transformed dynamically on menu reads.
-Historical order and order-item prices remain unchanged; new basket snapshots
-are null for historical rows.
+## Validation status
 
-## Tests and operational checks
-
-Run backend domain/security checks with:
-
-```sh
-php backend/tests/model_checks.php
-php backend/tests/security_checks.php
-```
-
-The model suite includes integer-cent recovery, discount allocation, BOGO,
-loyalty, and reconciliation cases. Database/API integration checks exercise
-Admin mode selection, cart/checkout quotes, saved order-item allocations, and
-the PayFast amount against an isolated `foodbyk_test` database.
-`frontend/tests/ui/commission-admin.spec.js` covers the Admin settings mode
-selector and reporting UI.
-
-PayFast settlement behavior and merchant-account values still require
-sandbox/staging validation. Automated tests must not use a production database
-or live payment-provider credentials.
+The pricing engine has automated cent-rounding/reconciliation checks. API,
+MySQL concurrency and PayFast lifecycle coverage must be run against the
+isolated test database/provider sandbox. A successful local check does not
+verify actual merchant settlement, WhatsApp billing, or restaurant payout.

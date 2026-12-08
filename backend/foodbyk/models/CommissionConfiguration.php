@@ -7,8 +7,8 @@ class CommissionConfiguration extends Model {
     public function __construct(
         public int $revision = 1,
         public string $status = 'draft',
-        public string $pricing_mode = BasketPricingService::MODE_FLAT_COMMISSION,
-        public int $commission_rate_bps = 653,
+        public string $pricing_mode = BasketPricingService::MODE_BASKET_COST_RECOVERY,
+        public int $commission_rate_bps = 0,
         public int $reference_base_subtotal_cents = 9700,
         public int $payfast_percent_bps = 320,
         public int $payfast_fixed_fee_cents = 200,
@@ -49,7 +49,7 @@ class CommissionConfiguration extends Model {
         $configuration = new static(
             revision: (int) $row['revision'],
             status: (string) $row['status'],
-            pricing_mode: (string) ($row['pricing_mode'] ?? BasketPricingService::MODE_FLAT_COMMISSION),
+            pricing_mode: (string) ($row['pricing_mode'] ?? BasketPricingService::MODE_BASKET_COST_RECOVERY),
             commission_rate_bps: (int) $row['commission_rate_bps'],
             reference_base_subtotal_cents: CommissionService::moneyToCents($row['reference_base_subtotal']) ?? 0,
             payfast_percent_bps: (int) $row['payfast_percent_bps'],
