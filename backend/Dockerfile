@@ -21,7 +21,7 @@ RUN chmod +x /start.sh
 ENV COMPOSER_ALLOW_SUPERUSER=1
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 # composer.loc[k] makes the lock file optional (matches zero or one file)
-COPY ./foodbyk/composer.json ./foodbyk/composer.loc[k] ./foodbyk/
+COPY ./foodbyk/composer.json ./foodbyk/composer.lock ./foodbyk/
 RUN composer install --working-dir=/var/www/html/foodbyk --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts
 
 # Core directory transfers
