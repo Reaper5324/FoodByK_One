@@ -55,6 +55,7 @@ class CheckoutService {
                 'base_unit_price' => $basePriceCents / 100,
                 'base_unit_price_cents' => $basePriceCents,
                 'commission_unit_amount' => ($sellingPriceCents - $basePriceCents) / 100,
+                'cost_basis_unit_price_cents' => $basePriceCents + $customizationCents,
                 'line_total' => $lineTotalCents / 100,
                 'customizations' => $cartItem->customizations,
             ];
@@ -153,7 +154,8 @@ class CheckoutService {
                 $loyaltyDiscountCents,
                 $commissionConfiguration->payfast_percent_bps,
                 $commissionConfiguration->payfast_fixed_fee_cents,
-                $commissionConfiguration->whatsapp_per_order_cents
+                $commissionConfiguration->whatsapp_per_order_cents,
+                true
             );
             $pricedItems = array_map(static fn(array $slice): array => [
                 'product_id' => $slice['product_id'],
@@ -169,7 +171,7 @@ class CheckoutService {
                 'recovery_unit_amount' => $slice['recovery_unit_cents'] / 100,
             ], $basketPricing['slices']);
             $total = $basketPricing['customer_total_cents'] / 100;
-            $subtotal = $total;
+            $subtotal = $basketPricing['discounted_subtotal_cents'] / 100;
             $discount = 0.0;
             $fingerprintItems = array_map(static fn(array $item): array => [
                 'cart_item_id' => $item['cart_item_id'],
@@ -210,8 +212,10 @@ class CheckoutService {
             'promotion_savings' => $basketPricingEnabled ? $promotionSavings : null,
             'discounts_embedded_in_item_prices' => $basketPricingEnabled,
             'pricing_mode' => $pricingMode,
+            'service_fee' => $basketPricingEnabled ? ($basketPricing['service_fee_cents'] / 100) : 0.0,
             'pricing_disclosure' => $basketPricingEnabled
-                ? 'Basket prices are adjusted to include order-processing costs. Item prices may change as your basket contents change.'
+                ? 'Menu prices include a ' . number_format($commissionConfiguration->commission_rate_bps / 100, 2)
+                    . '% order-cost component. The remaining service fee covers basket-level processing costs and is shown separately.'
                 : null,
             'discount_reason' => $promotionDetails
                 ? match ($promotionDetails['discount_type']) {

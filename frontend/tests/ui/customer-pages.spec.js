@@ -21,7 +21,7 @@ test('menu skeletons are replaced by loaded product cards', async ({ page }) => 
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({ success: true, data: [
-        { id: 1, name: 'Classic Burger', description: 'Fresh burger', price: 49.99 },
+        { id: 1, name: 'Classic Burger', description: 'Fresh burger', price: 103.30, price_basis: 'menu_price_plus_service_fee' },
         { id: 2, name: 'Cheese Burger', description: 'Cheesy burger', price: 54.99 },
       ] }),
     });
@@ -35,8 +35,44 @@ test('menu skeletons are replaced by loaded product cards', async ({ page }) => 
   await expect(page.locator('#menuGrid .skeleton-card')).toHaveCount(6);
   releaseProducts();
   await expect(page.locator('#menuGrid .menu-card')).toHaveCount(2);
+  await expect(page.locator('#menuGrid .menu-card').first()).toContainText('R103.30');
+  await expect(page.locator('#menuGrid .menu-card').first()).toContainText('remaining service fee is shown in your cart');
   await expect(page.locator('#menuGrid')).toHaveAttribute('aria-busy', 'false');
   await expect(page.locator('#menuGrid .skeleton')).toHaveCount(0);
+});
+
+test('cart keeps the menu item price and discloses the residual service fee separately', async ({ page }) => {
+  await mockAnonymousSession(page);
+  await page.route(/\/cart(?:\?.*)?$/, (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ success: true, data: {
+      pricing_mode: 'basket_cost_recovery',
+      pricing_disclosure: 'Menu prices include a 3.30% order-cost component.',
+      subtotal: 103.30,
+      service_fee: 3.13,
+      total: 106.43,
+      item_count: 1,
+      items: [{
+        id: 11,
+        product_id: 1,
+        quantity: 1,
+        unit_price: 103.30,
+        line_total: 103.30,
+        pricing_slices: [{ quantity: 1, unit_price: 103.30, line_total: 103.30, free_quantity: 0 }],
+      }],
+    } }),
+  }));
+  await page.route(/\/products$/, (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ success: true, data: [{ id: 1, name: 'Classic Burger', price: 103.30 }] }),
+  }));
+
+  await page.goto('/pages/customer/cart.html');
+  await expect(page.locator('.cart-item-unit-price')).toContainText('R103.30');
+  await expect(page.locator('#cartTotal')).toContainText('Items after discounts');
+  await expect(page.locator('#cartTotal')).toContainText('Service fee');
+  await expect(page.locator('#cartTotal')).toContainText('R3.13');
+  await expect(page.locator('#cartTotal')).toContainText('R106.43');
 });
 
 test('cart loading placeholders do not remain beside real cart items', async ({ page }) => {
@@ -383,7 +419,8 @@ test('customization selection updates the price and sends selected option IDs', 
   await page.route(/\/products\/1$/, (route) => route.fulfill({
     contentType: 'application/json',
     body: JSON.stringify({ success: true, data: {
-      id: 1, name: 'Classic Burger', description: 'Fresh burger', price: 50,
+      id: 1, name: 'Classic Burger', description: 'Fresh burger', price: 51.65,
+      price_basis: 'menu_price_plus_service_fee',
       options: [
         { id: 41, name: 'Extra cheese', price_delta: 8, is_available: true },
         { id: 42, name: 'Free sauce', price_delta: 0, is_available: true },
@@ -407,7 +444,8 @@ test('customization selection updates the price and sends selected option IDs', 
   await page.goto('/pages/customer/menu-item.html?id=1');
   await page.getByLabel('Extra cheese').check();
   await page.getByLabel('Free sauce').check();
-  await expect(page.locator('.menu-item-price')).toContainText('R58.00');
+  await expect(page.locator('.menu-item-price')).toContainText('R59.65');
+  await expect(page.locator('.menu-item-price')).toContainText('remaining service fee is shown in your cart');
   await page.getByRole('button', { name: 'Add to cart' }).click();
   await expect.poll(() => submittedCartItem).toEqual({ product_id: 1, quantity: 1, option_ids: [41, 42] });
 });

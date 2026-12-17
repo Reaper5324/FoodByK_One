@@ -5,6 +5,7 @@ final class BasketPricingService {
     public const MODE_FLAT_COMMISSION = 'flat_commission';
     public const MODE_BASKET_COST_RECOVERY = 'basket_cost_recovery';
     public const ALGORITHM_VERSION = 'basket-cost-recovery-v1';
+    public const HYBRID_ALGORITHM_VERSION = 'menu-commission-service-fee-v1';
 
     public static function customerTotalCents(
         int $originalPaidSubtotalCents,
@@ -43,7 +44,8 @@ final class BasketPricingService {
         int $loyaltyDiscountCents,
         int $payfastPercentBps,
         int $payfastFixedFeeCents,
-        int $whatsappCostCents
+        int $whatsappCostCents,
+        bool $separateServiceFee = false
     ): array {
         if ($promotionDiscountCents < 0 || $loyaltyDiscountCents < 0
             || $payfastPercentBps < 0 || $payfastPercentBps >= 10000
@@ -54,14 +56,17 @@ final class BasketPricingService {
         $units = [];
         $originalSubtotalCents = 0;
         $originalMenuBaseCents = 0;
+        $costBasisSubtotalCents = 0;
         foreach ($items as $item) {
             $cartItemId = (int) ($item['cart_item_id'] ?? 0);
             $productId = (int) ($item['product_id'] ?? 0);
             $quantity = (int) ($item['quantity'] ?? 0);
             $unitPriceCents = (int) ($item['unit_price_cents'] ?? -1);
             $basePriceCents = (int) ($item['base_unit_price_cents'] ?? -1);
+            $costBasisUnitCents = (int) ($item['cost_basis_unit_price_cents'] ?? $basePriceCents);
             if ($cartItemId <= 0 || $productId <= 0 || $quantity <= 0
-                || $unitPriceCents < 0 || $basePriceCents < 0) {
+                || $unitPriceCents < 0 || $basePriceCents < 0 || $costBasisUnitCents < 0
+                || $costBasisUnitCents > $unitPriceCents) {
                 throw new InvalidArgumentException('Basket contains an invalid menu item.');
             }
 
@@ -72,6 +77,7 @@ final class BasketPricingService {
             $fulfilledQuantity = $quantity + $freeQuantity;
             $originalSubtotalCents += $unitPriceCents * $quantity;
             $originalMenuBaseCents += $basePriceCents * $quantity;
+            $costBasisSubtotalCents += $costBasisUnitCents * $quantity;
             for ($unit = 0; $unit < $fulfilledQuantity; $unit++) {
                 $isFree = $unit >= $quantity;
                 $units[] = [
@@ -79,6 +85,7 @@ final class BasketPricingService {
                     'product_id' => $productId,
                     'product_name' => (string) ($item['product_name'] ?? ''),
                     'base_unit_price_cents' => $basePriceCents,
+                    'cost_basis_unit_price_cents' => $costBasisUnitCents,
                     'original_unit_price_cents' => $unitPriceCents,
                     'discounted_unit_price_cents' => $isFree ? 0 : $unitPriceCents,
                     'promotion_discount_cents' => $isFree ? $unitPriceCents : 0,
@@ -130,7 +137,7 @@ final class BasketPricingService {
         }
 
         $discountedSubtotalCents = array_sum(array_column($units, 'discounted_unit_price_cents'));
-        $originalPaidSubtotalCents = $originalSubtotalCents;
+        $originalPaidSubtotalCents = $separateServiceFee ? $costBasisSubtotalCents : $originalSubtotalCents;
         $grossCustomerTotalCents = self::customerTotalCents(
             $originalPaidSubtotalCents,
             $payfastPercentBps,
@@ -138,17 +145,27 @@ final class BasketPricingService {
             $whatsappCostCents
         );
         $recoveryCents = $grossCustomerTotalCents - $originalPaidSubtotalCents;
-
-        // Allocate recovery over the original paid item values so a 100%
-        // promotion/loyalty redemption cannot make per-order recovery
-        // impossible merely because its discounted weights are all zero.
-        // BOGO free units remain excluded and are never charged recovery.
-        $recoveryWeights = array_map(
-            static fn(array $unit): int => $unit['is_free'] ? 0 : $unit['original_unit_price_cents'],
-            $units
+        $effectivePromotionDiscountCents = $promotionType === Promotion::TYPE_BUY_ONE_GET_ONE
+            ? 0
+            : $promotionDiscountCents;
+        $targetAfterDiscountsCents = max(
+            0,
+            $grossCustomerTotalCents - $effectivePromotionDiscountCents - $loyaltyDiscountCents
         );
-        foreach ($this->allocate($recoveryCents, $recoveryWeights) as $index => $amount) {
-            $units[$index]['recovery_unit_cents'] = $amount;
+        $serviceFeeCents = 0;
+        if ($separateServiceFee) {
+            $serviceFeeCents = max(0, $targetAfterDiscountsCents - $discountedSubtotalCents);
+        }
+
+        if (!$separateServiceFee) {
+            // Legacy basket orders keep their historical item-level allocation.
+            $recoveryWeights = array_map(
+                static fn(array $unit): int => $unit['is_free'] ? 0 : $unit['original_unit_price_cents'],
+                $units
+            );
+            foreach ($this->allocate($recoveryCents, $recoveryWeights) as $index => $amount) {
+                $units[$index]['recovery_unit_cents'] = $amount;
+            }
         }
 
         $slicesByCartItem = [];
@@ -174,6 +191,7 @@ final class BasketPricingService {
                     'free_quantity' => 0,
                     'unit_price_cents' => $finalUnitCents,
                     'base_unit_price_cents' => $unit['base_unit_price_cents'],
+                    'cost_basis_unit_price_cents' => $unit['cost_basis_unit_price_cents'],
                     'original_unit_price_cents' => $unit['original_unit_price_cents'],
                     'discounted_unit_price_cents' => $unit['discounted_unit_price_cents'],
                     'promotion_discount_unit_cents' => $unit['promotion_discount_cents'],
@@ -210,24 +228,37 @@ final class BasketPricingService {
         }
 
         $customerTotalCents = array_sum(array_column($slices, 'line_total_cents'));
-        $effectivePromotionDiscountCents = $promotionType === Promotion::TYPE_BUY_ONE_GET_ONE
-            ? 0
-            : $promotionDiscountCents;
-        if ($customerTotalCents !== $grossCustomerTotalCents - $effectivePromotionDiscountCents - $loyaltyDiscountCents
-            || $allocatedRecoveryCents !== $recoveryCents) {
+        if ($separateServiceFee) {
+            $customerTotalCents += $serviceFeeCents;
+        }
+        $expectedCustomerTotalCents = $separateServiceFee
+            ? $discountedSubtotalCents + $serviceFeeCents
+            : $grossCustomerTotalCents - $effectivePromotionDiscountCents - $loyaltyDiscountCents;
+        if ($customerTotalCents !== $expectedCustomerTotalCents
+            || (!$separateServiceFee && $allocatedRecoveryCents !== $recoveryCents)) {
             throw new LogicException('Basket allocation did not reconcile to the calculated customer total.');
         }
 
         return [
-            'algorithm_version' => self::ALGORITHM_VERSION,
+            'algorithm_version' => $separateServiceFee ? self::HYBRID_ALGORITHM_VERSION : self::ALGORITHM_VERSION,
             'slices' => $slices,
             'line_totals_cents' => $lineTotals,
             'original_subtotal_cents' => $originalSubtotalCents,
-            'base_subtotal_cents' => $originalMenuBaseCents,
+            'base_subtotal_cents' => $separateServiceFee ? $costBasisSubtotalCents : $originalMenuBaseCents,
             'discounted_subtotal_cents' => $discountedSubtotalCents,
+            'discounted_base_subtotal_cents' => $separateServiceFee
+                ? max(0, $costBasisSubtotalCents - $effectivePromotionDiscountCents - $loyaltyDiscountCents)
+                : $discountedSubtotalCents,
             'promotion_discount_cents' => $promotionDiscountCents,
             'loyalty_discount_cents' => $loyaltyDiscountCents,
             'recovery_cents' => $recoveryCents,
+            'service_fee_cents' => $serviceFeeCents,
+            'embedded_commission_cents' => array_sum(array_map(
+                static fn(array $unit): int => $unit['is_free']
+                    ? 0
+                    : $unit['original_unit_price_cents'] - $unit['cost_basis_unit_price_cents'],
+                $units
+            )),
             'customer_total_cents' => $customerTotalCents,
         ];
     }

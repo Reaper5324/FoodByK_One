@@ -275,6 +275,12 @@ document.addEventListener("DOMContentLoaded", async () => {
             price.textContent = `R${basePrice.toFixed(2)}`;
             priceWrap.appendChild(price);
         }
+        if (product.price_basis === "menu_price_plus_service_fee") {
+            const pricingNote = document.createElement("span");
+            pricingNote.className = "menu-price-condition";
+            pricingNote.textContent = "Menu price includes part of the order costs; any remaining service fee is shown in your cart.";
+            priceWrap.appendChild(pricingNote);
+        }
         const addButton = document.createElement("button");
         addButton.className = "btn btn-primary add-to-cart";
         addButton.type = "button";

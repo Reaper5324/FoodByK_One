@@ -48,7 +48,7 @@ class LoyaltyService {
                     delivery_fee, loyalty_points_redeemed, loyalty_points_refunded,
                     loyalty_points_earned,
                     ROUND(CASE WHEN pricing_mode = 'basket_cost_recovery'
-                        THEN GREATEST(0, subtotal + delivery_fee)
+                        THEN GREATEST(0, subtotal + COALESCE(service_fee_amount, 0) + delivery_fee)
                         ELSE GREATEST(0, subtotal + delivery_fee - locked_discount
                             - loyalty_points_redeemed + loyalty_points_refunded)
                     END, 2) AS total

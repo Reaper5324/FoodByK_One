@@ -148,10 +148,13 @@ class CartService {
         if ($items === []) {
             return $this->success([
                 'items' => [],
+                'subtotal' => 0.0,
+                'service_fee' => 0.0,
                 'total' => 0.0,
                 'item_count' => 0,
                 'pricing_mode' => BasketPricingService::MODE_BASKET_COST_RECOVERY,
-                'pricing_disclosure' => 'Basket prices are adjusted to include order-processing costs. Item prices may change as your basket contents change.',
+                'pricing_disclosure' => 'Menu prices include a ' . number_format($configuration->commission_rate_bps / 100, 2)
+                    . '% order-cost component. Any remaining service fee is calculated for the basket and shown before checkout.',
                 'limits' => [
                     'max_item_quantity' => BusinessSettings::current()->max_item_quantity,
                     'max_cart_items' => BusinessSettings::current()->max_cart_items,
@@ -161,6 +164,7 @@ class CartService {
 
         $lineItems = [];
         $subtotalCents = 0;
+        $commissionService = new CommissionService();
         foreach ($items as $item) {
             $product = $products[$item->product_id] ?? null;
             if (!$product || $product->status !== Product::STATUS_ACTIVE || !$product->is_available) {
@@ -171,7 +175,8 @@ class CartService {
             if ($basePriceCents === null || $customizationCents === null) {
                 return $this->failure('A menu item has an invalid price.');
             }
-            $unitPriceCents = $basePriceCents + $customizationCents;
+            $sellingPriceCents = $commissionService->sellingPriceCents($basePriceCents, $configuration);
+            $unitPriceCents = $sellingPriceCents + $customizationCents;
             $subtotalCents += $unitPriceCents * $item->quantity;
             $lineItems[] = [
                 'cart_item_id' => $item->id,
@@ -181,6 +186,7 @@ class CartService {
                 'unit_price' => $unitPriceCents / 100,
                 'unit_price_cents' => $unitPriceCents,
                 'base_unit_price_cents' => $basePriceCents,
+                'cost_basis_unit_price_cents' => $basePriceCents + $customizationCents,
                 'customizations' => $item->customizations,
             ];
         }
@@ -210,7 +216,8 @@ class CartService {
             0,
             $configuration->payfast_percent_bps,
             $configuration->payfast_fixed_fee_cents,
-            $configuration->whatsapp_per_order_cents
+            $configuration->whatsapp_per_order_cents,
+            true
         );
         $slicesByCartItem = [];
         foreach ($pricing['slices'] as $slice) {
@@ -243,10 +250,13 @@ class CartService {
 
         $data = [
             'items' => $serializedItems,
+            'subtotal' => $pricing['discounted_subtotal_cents'] / 100,
+            'service_fee' => $pricing['service_fee_cents'] / 100,
             'total' => $pricing['customer_total_cents'] / 100,
             'item_count' => array_sum(array_map(static fn(CartItem $item): int => $item->quantity, $items)),
             'pricing_mode' => BasketPricingService::MODE_BASKET_COST_RECOVERY,
-            'pricing_disclosure' => 'Basket prices are adjusted to include order-processing costs. Item prices may change as your basket contents change.',
+            'pricing_disclosure' => 'Menu prices include a ' . number_format($configuration->commission_rate_bps / 100, 2)
+                . '% order-cost component. Any remaining service fee is calculated for the basket and shown before checkout.',
             'promotion_applied' => $promotion !== null,
             'limits' => [
                 'max_item_quantity' => BusinessSettings::current()->max_item_quantity,

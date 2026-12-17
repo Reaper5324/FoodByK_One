@@ -87,9 +87,9 @@ INSERT INTO commission_configurations (
     payfast_percent_bps, payfast_fixed_fee, whatsapp_per_order, email_cost,
     source_label, source_notes
 ) VALUES (
-    1, 1, 'draft', 0, 97.00, 320, 2.00, 1.02, 0.00,
+    1, 1, 'draft', 330, 97.00, 320, 2.00, 1.02, 0.00,
     'launch_assumption',
-    'Basket-level Option B launch assumptions. Disabled by default; an administrator must review and enable this recovery configuration.'
+    'Hybrid menu commission and residual service-fee assumptions. Disabled by default; an administrator must review and enable this pricing configuration.'
 );
 
 CREATE TABLE commission_configuration_history (
@@ -272,6 +272,7 @@ CREATE TABLE orders (
     loyalty_points_refunded  DECIMAL(12,2)  NOT NULL DEFAULT 0.00,
     loyalty_points_earned    DECIMAL(12,2)  NOT NULL DEFAULT 0.00,
     subtotal                 DECIMAL(10,2)  NOT NULL,
+    service_fee_amount       DECIMAL(10,2)  DEFAULT NULL,
     address_id               INT            UNSIGNED DEFAULT NULL,
     distance_km              DECIMAL(6,2)   NOT NULL DEFAULT 0.00,
     delivery_fee             DECIMAL(8,2)   NOT NULL DEFAULT 0.00,

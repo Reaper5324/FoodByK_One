@@ -57,7 +57,7 @@ try {
     databaseExpect($commissionConfig !== false
         && $commissionConfig['status'] === 'draft'
         && $commissionConfig['pricing_mode'] === 'basket_cost_recovery'
-        && (int) $commissionConfig['commission_rate_bps'] === 0
+        && (int) $commissionConfig['commission_rate_bps'] === 330
         && (float) $commissionConfig['reference_base_subtotal'] === 97.00
         && (int) $commissionConfig['payfast_percent_bps'] === 320
         && (float) $commissionConfig['payfast_fixed_fee'] === 2.00
@@ -66,7 +66,7 @@ try {
         && $commissionConfig['source_label'] === 'launch_assumption',
         'Migration must seed the approved commission assumptions as an inactive draft.');
     foreach ([
-        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount', 'commission_email_cost_estimate', 'pricing_mode', 'pricing_algorithm_version', 'discounted_base_subtotal', 'pricing_promotion_discount', 'pricing_loyalty_discount'],
+        'orders' => ['commission_config_revision', 'commission_status', 'commission_rate_bps', 'base_subtotal', 'commission_gross_amount', 'commission_email_cost_estimate', 'pricing_mode', 'pricing_algorithm_version', 'discounted_base_subtotal', 'pricing_promotion_discount', 'pricing_loyalty_discount', 'service_fee_amount'],
         'order_items' => ['base_unit_price', 'commission_unit_amount', 'commission_rate_bps', 'pricing_base_line_total', 'pricing_discount_amount', 'pricing_discounted_line_total', 'pricing_recovery_unit_amount', 'pricing_recovery_line_amount', 'pricing_final_line_total'],
         'payments' => ['payfast_fee_reported', 'payfast_net_reported', 'payfast_fee_estimate', 'payfast_fee_source'],
     ] as $table => $columns) {

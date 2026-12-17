@@ -43,7 +43,7 @@ foreach (['-0.01', '1.001', '1e3', '100000.01', 'free'] as $invalidAmount) {
 expect(InputValidator::nonNegativeMoney(1.005) === null, 'Floating currency values with more than two decimal places must be rejected.');
 expect(CommissionService::moneyToCents('97.00') === 9700, 'Commission inputs must convert decimal currency to integer cents.');
 expect(CommissionService::moneyToCents('1.001') === null, 'Commission inputs must reject fractional cents.');
-foreach ([9700 => 10333, 15000 => 15809, 25000 => 26139] as $baseCents => $totalCents) {
+foreach ([9700 => 10333, 15000 => 15808, 25000 => 26139] as $baseCents => $totalCents) {
     expect(CommissionService::costRecoveryIllustrationCents($baseCents, 320, 200, 102) === $totalCents,
         'Basket-level cost-recovery illustrations must remain distinct from the flat item markup.');
 }
@@ -92,16 +92,16 @@ $multipleQuantityBasket = (new BasketPricingService())->calculate(
     200,
     102
 );
-expect($multipleQuantityBasket['customer_total_cents'] === 15809
-    && array_sum(array_column($multipleQuantityBasket['slices'], 'line_total_cents')) === 15809
+expect($multipleQuantityBasket['customer_total_cents'] === 15808
+    && array_sum(array_column($multipleQuantityBasket['slices'], 'line_total_cents')) === 15808
     && $multipleQuantityBasket['recovery_cents'] === 809,
     'Multiple quantities must apply one basket fixed cost and reconcile all unit slices.');
 expect(BasketPricingService::customerTotalCents(0, 320, 200, 102) === 0,
     'An empty basket must not create a recovery charge.');
 expect(BasketPricingService::customerTotalCents(1000000, 320, 200, 102) === 1033370,
     'Large basket recovery must retain cent precision without floating-point arithmetic.');
-expect(BasketPricingService::customerTotalCents(15000, 320, 200, 102) === 15809,
-    'Three R50 items are priced once with fixed costs applied only once.');
+expect(BasketPricingService::customerTotalCents(15000, 320, 200, 102) === 15808,
+    'A R150 basket must round the full-payment recovery target up to the nearest cent.');
 expect(BasketPricingService::customerTotalCents(1000, 320, 200, 102) === 1346,
     'A R10 basket must receive deterministic recovery rounding.');
 $basketItems = [
@@ -161,15 +161,81 @@ expect($fullyDiscountedBasket['customer_total_cents'] === 577
     && $fullyDiscountedBasket['recovery_cents'] === 577
     && array_sum(array_column($fullyDiscountedBasket['slices'], 'line_total_cents')) === 577,
     'A fully discounted basket must deduct the promotion from the gross original-subtotal recovery total.');
+$hybridPricing = (new BasketPricingService())->calculate(
+    [[
+        'cart_item_id' => 41, 'product_id' => 41, 'product_name' => 'R100 menu item',
+        'quantity' => 1, 'base_unit_price_cents' => 10000, 'cost_basis_unit_price_cents' => 10000,
+        'unit_price_cents' => 10330, 'customizations' => [],
+    ]],
+    0,
+    '',
+    [],
+    [],
+    0,
+    320,
+    200,
+    102,
+    true
+);
+expect($hybridPricing['algorithm_version'] === BasketPricingService::HYBRID_ALGORITHM_VERSION
+    && $hybridPricing['discounted_subtotal_cents'] === 10330
+    && $hybridPricing['service_fee_cents'] === 313
+    && $hybridPricing['customer_total_cents'] === 10643
+    && $hybridPricing['embedded_commission_cents'] === 330,
+    'Hybrid pricing must preserve the R103.30 menu price and show only the remaining R3.13 as a service fee.');
+$hybridDiscount = (new BasketPricingService())->calculate(
+    [[
+        'cart_item_id' => 42, 'product_id' => 42, 'product_name' => 'Discounted R100 item',
+        'quantity' => 1, 'base_unit_price_cents' => 10000, 'cost_basis_unit_price_cents' => 10000,
+        'unit_price_cents' => 10330, 'customizations' => [],
+    ]],
+    1033,
+    Promotion::TYPE_PERCENTAGE,
+    [42],
+    [],
+    0,
+    320,
+    200,
+    102,
+    true
+);
+expect($hybridDiscount['discounted_subtotal_cents'] === 9297
+    && $hybridDiscount['service_fee_cents'] === 313
+    && $hybridDiscount['customer_total_cents'] === 9610,
+    'Discounts must reduce the published item price without changing the separately disclosed residual service fee.');
+$hybridBogo = (new BasketPricingService())->calculate(
+    [[
+        'cart_item_id' => 43, 'product_id' => 43, 'product_name' => 'BOGO R100 item',
+        'quantity' => 1, 'base_unit_price_cents' => 10000, 'cost_basis_unit_price_cents' => 10000,
+        'unit_price_cents' => 10330, 'customizations' => [],
+    ]],
+    10330,
+    Promotion::TYPE_BUY_ONE_GET_ONE,
+    [43],
+    [43 => 1],
+    0,
+    320,
+    200,
+    102,
+    true
+);
+expect($hybridBogo['base_subtotal_cents'] === 10000
+    && $hybridBogo['discounted_subtotal_cents'] === 10330
+    && $hybridBogo['service_fee_cents'] === 313
+    && $hybridBogo['customer_total_cents'] === 10643,
+    'Hybrid recovery must exclude BOGO free units from the base and keep them zero-priced.');
 $draftCommission = new CommissionConfiguration(status: 'draft', commission_rate_bps: 0);
 $activeCommission = new CommissionConfiguration(status: 'active', commission_rate_bps: 0);
+$activeHybridCommission = new CommissionConfiguration(status: 'active', commission_rate_bps: 330);
 $pricing = new CommissionService();
 expect($pricing->sellingPriceCents(9700, $draftCommission) === 9700,
     'Draft commission settings must not change customer prices.');
 expect($pricing->sellingPriceCents(9700, $activeCommission) === 9700,
     'Basket-level recovery must leave catalog base prices unchanged until a basket is calculated.');
 expect($pricing->sellingPriceCents(5000, $activeCommission) === 5000,
-    'Catalog pricing must never apply a fixed percentage per item in Option B mode.');
+    'A zero embedded rate must leave the published menu price unchanged.');
+expect($pricing->sellingPriceCents(10000, $activeHybridCommission) === 10330,
+    'The published menu unit price must embed the configured commission using cent-safe rounding.');
 
 $quoteItems = [[
     'cart_item_id' => 7, 'product_id' => 3, 'product_name' => 'Burger', 'quantity' => 2,

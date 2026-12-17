@@ -48,7 +48,8 @@ class PushService {
     public function unacknowledgedOrdersForUser(int $userId): array {
         $db = Database::getConnection();
         $statement = $db->prepare(
-            "SELECT o.id, o.fulfilment_type, o.subtotal, o.delivery_fee, o.locked_discount,
+            "SELECT o.id, o.fulfilment_type, o.subtotal, o.service_fee_amount, o.pricing_mode,
+                    o.delivery_fee, o.locked_discount,
                     o.loyalty_points_redeemed, o.loyalty_points_refunded, o.created_at, u.name AS customer_name
              FROM orders o JOIN users u ON u.id = o.customer_id JOIN payments p ON p.order_id = o.id
              WHERE o.status = 'submitted' AND p.status = 'tokenized'

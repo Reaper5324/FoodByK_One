@@ -8,7 +8,7 @@ class CommissionConfiguration extends Model {
         public int $revision = 1,
         public string $status = 'draft',
         public string $pricing_mode = BasketPricingService::MODE_BASKET_COST_RECOVERY,
-        public int $commission_rate_bps = 0,
+        public int $commission_rate_bps = 330,
         public int $reference_base_subtotal_cents = 9700,
         public int $payfast_percent_bps = 320,
         public int $payfast_fixed_fee_cents = 200,

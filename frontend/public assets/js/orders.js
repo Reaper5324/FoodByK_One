@@ -169,7 +169,9 @@ document.addEventListener("DOMContentLoaded", () => {
             : "Promotion discount";
         const basketMode = order.pricing_mode === "basket_cost_recovery";
         const priceRows = basketMode
-            ? [["Basket-priced item total", order.subtotal]]
+            ? [["Items after discounts", order.subtotal], ...(Number(order.service_fee_amount || 0) > 0
+                ? [["Service fee", Number(order.service_fee_amount)]]
+                : [])]
             : [["Subtotal", order.subtotal], [promotionLabel, -Number(order.locked_discount || 0)]];
         if (!basketMode && rewardsUsed > 0) priceRows.push([`Loyalty points (${rewardsUsed.toFixed(2)})`, -rewardsUsed]);
         priceRows.push(["Delivery fee", order.delivery_fee]);
@@ -180,12 +182,12 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         const total = element("div", "order-summary-row order-summary-total");
         const orderTotal = basketMode
-            ? Number(order.subtotal || 0) + Number(order.delivery_fee || 0)
+            ? Number(order.subtotal || 0) + Number(order.service_fee_amount || 0) + Number(order.delivery_fee || 0)
             : Number(order.subtotal || 0) + Number(order.delivery_fee || 0) - Number(order.locked_discount || 0) - rewardsUsed;
         total.append(element("strong", "", "Total"), element("strong", "", money(Math.max(0, orderTotal))));
         side.appendChild(total);
         if (basketMode) {
-            side.appendChild(element("p", "order-muted", "Basket discounts and order-processing cost recovery are included in the item prices. No separate recovery fee was charged."));
+            side.appendChild(element("p", "order-muted", "Menu prices include an order-cost component. Any remaining service fee is listed separately."));
         }
         const meta = element("div", "order-meta");
         const fulfilment = element("div");

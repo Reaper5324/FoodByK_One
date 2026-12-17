@@ -409,7 +409,10 @@
        const embeddedDiscounts = data.discounts_embedded_in_item_prices === true;
        const discount = Number(data.discount || 0);
        const itemDiscount = discount;
-       const priceRows = [[embeddedDiscounts ? "Basket total (discounts applied)" : "Subtotal", Number(data.subtotal || 0)]];
+       const priceRows = [[embeddedDiscounts ? "Items after discounts" : "Subtotal", Number(data.subtotal || 0)]];
+       if (embeddedDiscounts) {
+           priceRows.push(["Service fee", Number(data.service_fee || 0)]);
+       }
 
        if (!embeddedDiscounts && itemDiscount > 0) {
            priceRows.push([data.discount_reason || "Promotion discount", -itemDiscount]);
@@ -452,7 +455,7 @@
         if (embeddedDiscounts) {
             const pricingNote = document.createElement("p");
             pricingNote.className = "checkout-summary-note";
-            pricingNote.textContent = data.pricing_disclosure || "Basket discounts and order-processing cost recovery are included in the item prices shown above; no separate recovery fee is charged.";
+            pricingNote.textContent = data.pricing_disclosure || "Menu prices include an order-cost component. The remaining service fee is shown separately above.";
             summary.appendChild(pricingNote);
             if (Number(data.loyalty_points_redeemed || 0) > 0) {
                 const rewardsNote = document.createElement("p");

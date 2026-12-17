@@ -152,7 +152,9 @@
 .meal-info { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 21px 22px; }
 .meal-kicker { margin-bottom: 5px; color: #877b70; font-size: 9px; font-weight: 900; letter-spacing: .15em; text-transform: uppercase; }
 .meal-info h3 { color: var(--home-ink); font-size: clamp(1rem, 1.7vw, 1.35rem); font-weight: 950; letter-spacing: -.035em; text-transform: uppercase; }
+.meal-price-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .meal-price { color: var(--food-red); font-size: 19px; font-weight: 950; white-space: nowrap; }
+.meal-price-note { max-width: 190px; color: #75695f; font-size: 9px; font-weight: 600; line-height: 1.4; text-align: right; }
 .home-data-note { margin-top: 18px; color: #75695f; font-size: 12px; }
 
 .promo-section { position: relative; display: grid; grid-template-columns: 1fr minmax(280px,.78fr); align-items: center; gap: 60px; overflow: hidden; padding: clamp(70px, 9vw, 125px) max(6vw, calc((100vw - 1320px) / 2)); color: white; background: var(--food-red); isolation: isolate; }

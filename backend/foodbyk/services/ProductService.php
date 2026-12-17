@@ -303,7 +303,7 @@ class ProductService {
                 'price' => $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100,
                 'price_basis' => $configuration->status === 'active'
                     && $configuration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY
-                        ? 'basket_starting_price'
+                        ? 'menu_price_plus_service_fee'
                         : 'item_price',
                 'is_available' => $product->is_available,
                 'status' => $product->status,
@@ -327,11 +327,9 @@ class ProductService {
                 'name' => $product->name,
                 'description' => $product->description,
                 'base_price' => $basePriceCents / 100,
-                'selling_price' => $configuration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY
-                    ? null
-                    : $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100,
-                'proposed_selling_price' => $configuration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY
-                    ? null
+                'selling_price' => $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100,
+                'proposed_selling_price' => $configuration->status === 'active'
+                    ? $commissionService->sellingPriceCents($basePriceCents, $configuration) / 100
                     : CommissionService::calculateSellingPriceCents($basePriceCents, $configuration->commission_rate_bps) / 100,
                 'commission_status' => $configuration->status,
                 'pricing_mode' => $configuration->pricing_mode,

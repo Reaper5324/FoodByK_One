@@ -217,8 +217,8 @@ document.addEventListener("DOMContentLoaded", async () => {
             if (basketMode) {
                 const slices = Array.isArray(item.pricing_slices) ? item.pricing_slices : [];
                 unitPrice.textContent = slices.length
-                    ? `Basket pricing: ${slices.map((slice) => `${Number(slice.quantity || 0)} × R${Number(slice.unit_price || 0).toFixed(2)}${Number(slice.free_quantity || 0) ? " free" : ""}`).join(", ")}`
-                    : "Basket-adjusted price";
+                    ? `Item price: ${slices.map((slice) => `${Number(slice.quantity || 0)} × R${Number(slice.unit_price || 0).toFixed(2)}${Number(slice.free_quantity || 0) ? " free" : ""}`).join(", ")}`
+                    : `R${price.toFixed(2)} each`;
             } else {
                 unitPrice.textContent = `R${price.toFixed(2)} each`;
             }
@@ -384,11 +384,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
 
         cartTotal.replaceChildren();
-        const totalLabel = document.createElement("span");
-        totalLabel.textContent = "Order total";
-        const totalValue = document.createElement("strong");
-        totalValue.textContent = `R${total.toFixed(2)}`;
-        cartTotal.append(totalLabel, totalValue);
+        const appendTotalRow = (labelText, valueAmount, isFinal) => {
+            const row = document.createElement("span");
+            row.className = isFinal ? "cart-total-row cart-total-final" : "cart-total-row";
+            const label = document.createElement("span");
+            label.textContent = labelText;
+            const value = document.createElement("strong");
+            value.textContent = `R${Number(valueAmount || 0).toFixed(2)}`;
+            row.append(label, value);
+            cartTotal.appendChild(row);
+        };
+        if (basketMode) {
+            appendTotalRow("Items after discounts", cartResult.data.subtotal, false);
+            appendTotalRow("Service fee", cartResult.data.service_fee, false);
+        }
+        appendTotalRow("Order total", total, true);
         cartTotal.hidden = false;
         checkoutLink.hidden = false;
     };

@@ -63,6 +63,7 @@ public function __construct(
     public float   $loyalty_points_refunded = 0.0,
     public float   $loyalty_points_earned   = 0.0,
     public float   $subtotal                = 0.0,
+    public float   $service_fee_amount      = 0.0,
     public ?int    $address_id              = null,
     public float   $distance_km             = 0.0,
     public float   $delivery_fee            = 0.0,
@@ -73,7 +74,7 @@ public function __construct(
 
 public function total(): float {
     if ($this->pricingModeSnapshot === BasketPricingService::MODE_BASKET_COST_RECOVERY) {
-        return round(max(0.0, $this->subtotal + $this->delivery_fee), 2);
+        return round(max(0.0, $this->subtotal + $this->service_fee_amount + $this->delivery_fee), 2);
     }
     $loyaltyDiscount = max(0.0, $this->loyalty_points_redeemed - $this->loyalty_points_refunded);
     return round(max(0.0, $this->subtotal + $this->delivery_fee - $this->locked_discount - $loyaltyDiscount), 2);
@@ -130,6 +131,7 @@ public function basketPricingAssumptions(): array {
         'payfast_fixed_fee_cents' => $this->payfastFixedFeeCentsSnapshot ?? 0,
         'whatsapp_cost_cents' => $this->whatsappCostCentsSnapshot ?? 0,
         'config_revision' => $this->commissionConfigRevisionSnapshot ?? 0,
+        'commission_rate_bps' => $this->commissionRateBpsSnapshot ?? 0,
     ];
 }
 
@@ -148,7 +150,10 @@ public function commissionRateBpsSnapshot(): int {
 
 public function sellingPriceCentsForSnapshot(int $basePriceCents): int {
     if ($this->commissionStatusSnapshot !== 'active') return $basePriceCents;
-    if ($this->pricingModeSnapshot === BasketPricingService::MODE_BASKET_COST_RECOVERY) return $basePriceCents;
+    if ($this->pricingModeSnapshot === BasketPricingService::MODE_BASKET_COST_RECOVERY
+        && $this->pricingAlgorithmVersionSnapshot !== BasketPricingService::HYBRID_ALGORITHM_VERSION) {
+        return $basePriceCents;
+    }
     return CommissionService::calculateSellingPriceCents(
         $basePriceCents,
         $this->commissionRateBpsSnapshot ?? 0
@@ -273,6 +278,7 @@ protected function toArray(): array {
         'loyalty_points_refunded' => $this->loyalty_points_refunded,
         'loyalty_points_earned'   => $this->loyalty_points_earned,
         'subtotal'                => $this->subtotal,
+        'service_fee_amount'      => $this->service_fee_amount,
         'address_id'              => $this->address_id,
         'distance_km'             => $this->distance_km,
         'delivery_fee'            => $this->delivery_fee,
@@ -313,6 +319,7 @@ protected static function fromRow(array $row): static {
     $o->loyalty_points_refunded = (float) ($row['loyalty_points_refunded'] ?? 0);
     $o->loyalty_points_earned  = (float) ($row['loyalty_points_earned'] ?? 0);
     $o->subtotal               = (float) ($row['subtotal'] ?? 0);
+    $o->service_fee_amount     = (float) ($row['service_fee_amount'] ?? 0);
     $o->address_id             = isset($row['address_id']) ? (int) $row['address_id'] : null;
     $o->distance_km            = (float) ($row['distance_km'] ?? 0);
     $o->delivery_fee           = (float) ($row['delivery_fee'] ?? 0);

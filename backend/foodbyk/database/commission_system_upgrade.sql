@@ -32,7 +32,7 @@ INSERT IGNORE INTO commission_configurations (
 ) VALUES (
     1, 1, 'draft', 0, 97.00, 320, 2.00, 1.02, 0.00,
     'launch_assumption',
-    'Basket-level Option B launch assumptions. Disabled by default; an administrator must review and enable this recovery configuration.'
+    'Hybrid menu commission and residual service-fee assumptions. Disabled by default; an administrator must review and enable this pricing configuration.'
 );
 
 CREATE TABLE IF NOT EXISTS commission_configuration_history (

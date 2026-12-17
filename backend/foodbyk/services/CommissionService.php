@@ -35,8 +35,7 @@ class CommissionService {
         return $sign . intdiv($absolute, 100) . '.' . str_pad((string) ($absolute % 100), 2, '0', STR_PAD_LEFT);
     }
 
-    // Retained for historical flat-commission orders and database compatibility.
-    // Option B does not call this method for current menu or basket pricing.
+    // Shared cent-safe rounding for embedded menu commission and historical orders.
     public static function calculateSellingPriceCents(int $basePriceCents, int $commissionRateBps): int {
         if ($basePriceCents < 0 || $commissionRateBps < 0 || $commissionRateBps >= 10000) {
             throw new InvalidArgumentException('Base price or commission rate is outside its supported range.');
@@ -69,8 +68,10 @@ class CommissionService {
     }
 
     public function sellingPriceCents(int $basePriceCents, CommissionConfiguration $configuration): int {
-        // Option B adjusts at basket level; catalog reads must never apply a
-        // per-item flat markup or repeatedly transform a saved base price.
+        if ($configuration->status === 'active'
+            && $configuration->pricing_mode === BasketPricingService::MODE_BASKET_COST_RECOVERY) {
+            return self::calculateSellingPriceCents($basePriceCents, $configuration->commission_rate_bps);
+        }
         return $basePriceCents;
     }
 
@@ -80,6 +81,8 @@ class CommissionService {
         $data['enabled'] = $configuration->status === 'active';
         $data['pricing_mode'] = $configuration->pricing_mode;
         $data['payfast_percent'] = number_format($configuration->payfast_percent_bps / 100, 2, '.', '');
+        $data['embedded_menu_rate_bps'] = $configuration->commission_rate_bps;
+        $data['embedded_menu_rate_percent'] = number_format($configuration->commission_rate_bps / 100, 2, '.', '');
 
         $fixedCostsCents = $configuration->payfast_fixed_fee_cents + $configuration->whatsapp_per_order_cents;
         $feeFactor = 10000 - $configuration->payfast_percent_bps;
@@ -110,6 +113,28 @@ class CommissionService {
             ],
             [9700, 15000, 25000, 53000]
         );
+        $data['hybrid_pricing_examples'] = array_map(
+            static function (int $baseCents) use ($configuration): array {
+                $menuSubtotalCents = self::calculateSellingPriceCents(
+                    $baseCents,
+                    $configuration->commission_rate_bps
+                );
+                $targetTotalCents = BasketPricingService::customerTotalCents(
+                    $baseCents,
+                    $configuration->payfast_percent_bps,
+                    $configuration->payfast_fixed_fee_cents,
+                    $configuration->whatsapp_per_order_cents
+                );
+                $serviceFeeCents = max(0, $targetTotalCents - $menuSubtotalCents);
+                return [
+                    'base_subtotal' => self::formatCents($baseCents),
+                    'menu_subtotal' => self::formatCents($menuSubtotalCents),
+                    'service_fee' => self::formatCents($serviceFeeCents),
+                    'customer_total' => self::formatCents($menuSubtotalCents + $serviceFeeCents),
+                ];
+            },
+            [9700, 15000, 25000, 53000]
+        );
 
         return $this->success($data);
     }
@@ -120,8 +145,9 @@ class CommissionService {
             "SELECT COUNT(*) AS paid_orders,
                     COALESCE(SUM(o.base_subtotal), 0) AS restaurant_base_value,
                     COALESCE(SUM(o.commission_gross_amount), 0) AS commission_gross,
+                    COALESCE(SUM(o.service_fee_amount), 0) AS service_fees_collected,
                     COALESCE(SUM(CASE WHEN o.pricing_mode = 'basket_cost_recovery'
-                        THEN GREATEST(0, o.subtotal + o.delivery_fee)
+                        THEN GREATEST(0, o.subtotal + COALESCE(o.service_fee_amount, 0) + o.delivery_fee)
                         ELSE GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
                             - (o.loyalty_points_redeemed - o.loyalty_points_refunded))
                     END), 0) AS customer_order_value,
@@ -132,13 +158,13 @@ class CommissionService {
                     COALESCE(SUM(COALESCE(r.completed_refund_cents, 0)), 0) / 100 AS refunds_completed,
                     COALESCE(SUM(COALESCE(r.pending_refund_cents, 0)), 0) / 100 AS refunds_pending,
                     COALESCE(SUM(CASE WHEN o.pricing_mode = 'basket_cost_recovery'
-                        THEN GREATEST(0, o.subtotal + o.delivery_fee)
+                        THEN GREATEST(0, o.subtotal + COALESCE(o.service_fee_amount, 0) + o.delivery_fee)
                         ELSE GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
                             - (o.loyalty_points_redeemed - o.loyalty_points_refunded))
                     END), 0) AS customer_order_value_gross,
                     COALESCE(SUM(GREATEST(0,
                         CASE WHEN o.pricing_mode = 'basket_cost_recovery'
-                            THEN o.subtotal + o.delivery_fee
+                            THEN o.subtotal + COALESCE(o.service_fee_amount, 0) + o.delivery_fee
                             ELSE o.subtotal + o.delivery_fee - o.locked_discount
                                 - (o.loyalty_points_redeemed - o.loyalty_points_refunded)
                         END - COALESCE(r.completed_refund_cents, 0) / 100
@@ -180,12 +206,16 @@ class CommissionService {
 
         $items = $db->query(
             "SELECT oi.product_id, oi.product_name, oi.commission_rate_bps, o.pricing_mode,
+                    o.pricing_algorithm_version,
                     COALESCE(SUM(CASE WHEN o.pricing_mode = 'basket_cost_recovery'
                         THEN oi.pricing_base_line_total
                         ELSE (oi.quantity - oi.free_quantity) * oi.base_unit_price
                     END), 0) AS restaurant_base_value,
                     COALESCE(SUM(CASE WHEN o.pricing_mode = 'basket_cost_recovery'
-                        THEN oi.pricing_recovery_line_amount
+                        THEN CASE WHEN o.pricing_algorithm_version = 'menu-commission-service-fee-v1'
+                            THEN oi.commission_unit_amount * oi.quantity
+                            ELSE oi.pricing_recovery_line_amount
+                        END
                         ELSE (oi.quantity - oi.free_quantity) * oi.commission_unit_amount
                     END), 0) AS commission_gross
              FROM order_items oi
@@ -193,16 +223,16 @@ class CommissionService {
              JOIN payments p ON p.order_id = o.id
              WHERE p.status = 'success' AND o.commission_status = 'active'
                AND oi.base_unit_price IS NOT NULL AND oi.commission_unit_amount IS NOT NULL
-             GROUP BY oi.product_id, oi.product_name, oi.commission_rate_bps, o.pricing_mode
+             GROUP BY oi.product_id, oi.product_name, oi.commission_rate_bps, o.pricing_mode, o.pricing_algorithm_version
              ORDER BY commission_gross DESC, oi.product_name ASC
              LIMIT 100"
         )->fetchAll();
 
         $orders = $db->query(
-            "SELECT o.id, o.status, o.created_at, o.pricing_mode, o.commission_rate_bps,
-                    o.base_subtotal, o.commission_gross_amount,
+            "SELECT o.id, o.status, o.created_at, o.pricing_mode, o.pricing_algorithm_version,
+                    o.commission_rate_bps, o.base_subtotal, o.commission_gross_amount, o.service_fee_amount,
                     CASE WHEN o.pricing_mode = 'basket_cost_recovery'
-                        THEN GREATEST(0, o.subtotal + o.delivery_fee)
+                        THEN GREATEST(0, o.subtotal + COALESCE(o.service_fee_amount, 0) + o.delivery_fee)
                         ELSE GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
                             - (o.loyalty_points_redeemed - o.loyalty_points_refunded))
                     END AS customer_order_value,
@@ -284,21 +314,26 @@ class CommissionService {
         $payfastPercentBps = array_key_exists('payfast_percent_bps', $input)
             ? filter_var($input['payfast_percent_bps'], FILTER_VALIDATE_INT)
             : null;
+        $embeddedMenuRateBps = array_key_exists('embedded_menu_rate_bps', $input)
+            ? filter_var($input['embedded_menu_rate_bps'], FILTER_VALIDATE_INT)
+            : null;
         if (($referenceCents !== null && $referenceCents <= 0)
             || (array_key_exists('reference_base_subtotal', $input) && $referenceCents === null)
             || (array_key_exists('payfast_fixed_fee', $input) && $fixedFeeCents === null)
             || (array_key_exists('whatsapp_per_order', $input) && $whatsappCents === null)
             || (array_key_exists('email_cost', $input) && $emailCents === null)
             || ($payfastPercentBps !== null
-                && ($payfastPercentBps === false || $payfastPercentBps < 0 || $payfastPercentBps >= 10000))) {
+                && ($payfastPercentBps === false || $payfastPercentBps < 0 || $payfastPercentBps >= 10000))
+            || ($embeddedMenuRateBps !== null
+                && ($embeddedMenuRateBps === false || $embeddedMenuRateBps < 0 || $embeddedMenuRateBps >= 10000))) {
             return $this->failure('Enter valid non-negative payment-cost assumptions and a positive reference subtotal.');
         }
         $pricingModeInput = $input['pricing_mode'] ?? null;
         if ($pricingModeInput !== null && $pricingModeInput !== BasketPricingService::MODE_BASKET_COST_RECOVERY) {
-            return $this->failure('Basket-level cost recovery is the only supported pricing mode.');
+            return $this->failure('Hybrid menu pricing with basket-level service-fee recovery is the supported pricing mode.');
         }
         if (array_key_exists('commission_rate_bps', $input)) {
-            return $this->failure('Fixed per-item commission rates are not supported; configure basket-level cost recovery.');
+            return $this->failure('Use embedded_menu_rate_bps to configure the commission included in menu prices.');
         }
 
         $reason = $input['reason'] ?? null;
@@ -318,6 +353,13 @@ class CommissionService {
                 $db->rollBack();
                 return $this->failure('Commission configuration revision limit has been reached.');
             }
+            $nextPayfastPercentBps = $payfastPercentBps ?? $current->payfast_percent_bps;
+            $nextEmbeddedMenuRateBps = $embeddedMenuRateBps ?? $current->commission_rate_bps;
+            $maximumEmbeddedRateBps = intdiv($nextPayfastPercentBps * 10000, 10000 - $nextPayfastPercentBps);
+            if ($nextEmbeddedMenuRateBps > $maximumEmbeddedRateBps) {
+                $db->rollBack();
+                return $this->failure('The embedded menu rate must not exceed the grossed-up PayFast percentage assumption.');
+            }
 
             $before = $this->configurationData($current);
             $nextRevision = $current->revision + 1;
@@ -332,14 +374,14 @@ class CommissionService {
                 $nextRevision,
                 $enabled ? 'active' : 'draft',
                 BasketPricingService::MODE_BASKET_COST_RECOVERY,
-                0,
+                $nextEmbeddedMenuRateBps,
                 self::formatCents($referenceCents ?? $current->reference_base_subtotal_cents),
                 $payfastPercentBps ?? $current->payfast_percent_bps,
                 self::formatCents($fixedFeeCents ?? $current->payfast_fixed_fee_cents),
                 self::formatCents($whatsappCents ?? $current->whatsapp_per_order_cents),
                 self::formatCents($emailCents ?? $current->email_cost_cents),
                 'admin_configured',
-                'Basket-level costs are configured centrally; provider charges remain estimates until verified against settlement.',
+                'Menu commission is embedded at the item level and residual order costs appear as a service fee; provider charges remain estimates until verified against settlement.',
                 $adminUserId > 0 ? $adminUserId : null,
             ]);
 
@@ -371,6 +413,7 @@ class CommissionService {
             'revision' => $configuration->revision,
             'status' => $configuration->status,
             'pricing_mode' => $configuration->pricing_mode,
+            'embedded_menu_rate_bps' => $configuration->commission_rate_bps,
             'reference_base_subtotal' => self::formatCents($configuration->reference_base_subtotal_cents),
             'payfast_percent_bps' => $configuration->payfast_percent_bps,
             'payfast_fixed_fee' => self::formatCents($configuration->payfast_fixed_fee_cents),

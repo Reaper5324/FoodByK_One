@@ -138,6 +138,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         } else {
             price.textContent = `R${currentBase.toFixed(2)}`;
         }
+        if (product.price_basis === "menu_price_plus_service_fee") {
+            const feeNote = document.createElement("small");
+            feeNote.className = "menu-price-condition";
+            feeNote.textContent = "Menu price includes part of the order costs; any remaining service fee is shown in your cart.";
+            price.appendChild(feeNote);
+        }
     }
     updatePrice();
     let promotionList = null;

@@ -31,6 +31,8 @@ test('admin configures an enabled menu commission using backend-derived price ex
     status: 'draft',
     enabled: false,
     reference_base_subtotal: '97.00',
+    embedded_menu_rate_bps: 330,
+    embedded_menu_rate_percent: '3.30',
     payfast_percent_bps: 320,
     payfast_percent: '3.20',
     payfast_fixed_fee: '2.00',
@@ -40,8 +42,13 @@ test('admin configures an enabled menu commission using backend-derived price ex
     source_notes: 'Owner-provided assumptions; actual merchant terms not verified.',
     basket_recovery_examples: [
       { base_subtotal: '97.00', customer_total: '103.33' },
-      { base_subtotal: '150.00', customer_total: '158.09' },
+      { base_subtotal: '150.00', customer_total: '158.08' },
       { base_subtotal: '250.00', customer_total: '261.39' },
+    ],
+    hybrid_pricing_examples: [
+      { base_subtotal: '97.00', menu_subtotal: '100.20', service_fee: '3.13', customer_total: '103.33' },
+      { base_subtotal: '150.00', menu_subtotal: '154.95', service_fee: '3.13', customer_total: '158.08' },
+      { base_subtotal: '250.00', menu_subtotal: '258.25', service_fee: '3.14', customer_total: '261.39' },
     ],
   };
   let submittedConfiguration;
@@ -86,6 +93,8 @@ test('admin configures an enabled menu commission using backend-derived price ex
         revision: configuration.revision + 1,
         enabled: submittedConfiguration.enabled,
         status: submittedConfiguration.enabled ? 'active' : 'draft',
+        embedded_menu_rate_bps: submittedConfiguration.embedded_menu_rate_bps,
+        embedded_menu_rate_percent: (submittedConfiguration.embedded_menu_rate_bps / 100).toFixed(2),
         payfast_percent_bps: submittedConfiguration.payfast_percent_bps,
         payfast_percent: (submittedConfiguration.payfast_percent_bps / 100).toFixed(2),
         payfast_fixed_fee: submittedConfiguration.payfast_fixed_fee,
@@ -128,31 +137,33 @@ test('admin configures an enabled menu commission using backend-derived price ex
 
   await page.goto('/admin/settings.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#settings-commission')).toBeVisible();
-  await expect(page.locator('#settings-commission')).toContainText('Basket-level cost recovery is disabled');
+  await expect(page.locator('#settings-commission')).toContainText('Hybrid menu pricing is disabled');
   await expect(page.locator('#settings-commission')).toContainText('not verified against settlement');
-  await expect(page.locator('#settings-commission')).toContainText('Original basket R97.00 → illustrative customer total R103.33');
-  await expect(page.locator('#settings-commission')).toContainText('Original basket R150.00 → illustrative customer total R158.09');
-  await expect(page.locator('#settings-commission')).toContainText('Original basket R250.00 → illustrative customer total R261.39');
+  await expect(page.locator('#settings-commission')).toContainText('Base R97.00 → menu items R100.20 + service fee R3.13 = R103.33');
+  await expect(page.locator('#settings-commission')).toContainText('Base R150.00 → menu items R154.95 + service fee R3.13 = R158.08');
+  await expect(page.locator('#settings-commission')).toContainText('Base R250.00 → menu items R258.25 + service fee R3.14 = R261.39');
   await expect(page.locator('#settings-commission')).not.toContainText('Flat item commission');
   await expect(page.locator('#commission-commission_rate_percent')).toHaveCount(0);
   await expect(page.locator('#commission-pricing-mode')).toHaveCount(0);
 
+  await page.locator('#commission-embedded_menu_rate_percent').fill('3.30');
   await page.locator('#commission-payfast_percent').fill('3.2');
   await page.locator('#commission-payfast_fixed_fee').fill('2.00');
   await page.locator('#commission-whatsapp_per_order').fill('1.02');
   await page.locator('#commission-enabled').check();
-  await page.locator('#commission-reason').fill('Confirm Option B launch assumptions');
+  await page.locator('#commission-reason').fill('Confirm hybrid pricing launch assumptions');
   await page.locator('#commissionConfigForm button[type="submit"]').click();
   await expect.poll(() => submittedConfiguration?.expected_revision).toBe(1);
   expect(submittedConfiguration.enabled).toBe(true);
+  expect(submittedConfiguration.embedded_menu_rate_bps).toBe(330);
   expect(submittedConfiguration.payfast_percent_bps).toBe(320);
   expect(submittedConfiguration.email_cost).toBe('0.00');
   expect(submittedConfiguration.payfast_fixed_fee).toBe('2.00');
   expect(submittedConfiguration.whatsapp_per_order).toBe('1.02');
-  expect(submittedConfiguration.reason).toBe('Confirm Option B launch assumptions');
+  expect(submittedConfiguration.reason).toBe('Confirm hybrid pricing launch assumptions');
   expect(submittedConfiguration).not.toHaveProperty('pricing_mode');
   expect(submittedConfiguration).not.toHaveProperty('commission_rate_bps');
-  await expect(page.locator('#settings-commission')).toContainText('Basket-level cost recovery is enabled');
+  await expect(page.locator('#settings-commission')).toContainText('Hybrid menu pricing is enabled');
 });
 
 test('admin menu editor writes the base price and displays backend selling-price fields', async ({ page }) => {
@@ -168,8 +179,8 @@ test('admin menu editor writes the base price and displays backend selling-price
     name: 'Test kota',
     description: 'Test menu item',
     base_price: 97,
-    selling_price: 106.7,
-    proposed_selling_price: 106.7,
+    selling_price: 100.2,
+    proposed_selling_price: 100.2,
     commission_status: 'active',
     pricing_mode: 'basket_cost_recovery',
     price: 97,
@@ -206,9 +217,9 @@ test('admin menu editor writes the base price and displays backend selling-price
       product = {
         ...product,
         base_price: submittedProduct.base_price,
-        selling_price: submittedProduct.base_price * 1.1,
+        selling_price: Math.round(submittedProduct.base_price * 1.033 * 100) / 100,
         price: submittedProduct.base_price,
-        proposed_selling_price: submittedProduct.base_price * 1.1,
+        proposed_selling_price: Math.round(submittedProduct.base_price * 1.033 * 100) / 100,
       };
     }
     const data = path === '/auth/me'
@@ -228,7 +239,7 @@ test('admin menu editor writes the base price and displays backend selling-price
   await page.goto('/admin/menu-items.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#adminLoadingState')).toHaveCount(0);
   const productCard = page.locator('#menuGrid .menu-card');
-  await expect(productCard).toContainText('Base R97.00 · Basket price varies by order');
+  await expect(productCard).toContainText('Base R97.00 · Menu R100.20 (embedded commission; service fee may apply)');
   await page.getByRole('button', { name: 'Edit' }).click();
   await expect(page.locator('#itemPrice')).toHaveValue('97');
   await page.locator('#itemPrice').fill('100');

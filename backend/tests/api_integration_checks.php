@@ -11,6 +11,16 @@ function apiExpect(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
 
+function apiEmbeddedMenuPriceCents(int $basePriceCents, int $rateBps = 330): int {
+    return intdiv(($basePriceCents * (10000 + $rateBps)) + 5000, 10000);
+}
+
+function apiRecoveryTargetCents(int $baseSubtotalCents, int $percentBps = 320, int $fixedCents = 302): int {
+    $numerator = ($baseSubtotalCents + $fixedCents) * 10000;
+    $denominator = 10000 - $percentBps;
+    return intdiv($numerator, $denominator) + ($numerator % $denominator === 0 ? 0 : 1);
+}
+
 function apiRequest(string $method, string $path, ?array $body = null, array $headers = [], ?string $cookieFile = null): array {
     global $baseUrl;
     $handle = curl_init($baseUrl . $path);
@@ -271,7 +281,9 @@ try {
         && ($commissionConfig['json']['data']['status'] ?? '') === 'draft'
         && ($commissionConfig['json']['data']['enabled'] ?? true) === false
         && ($commissionConfig['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
-        'Admins must see the persisted Option B pricing mode and its disabled state.');
+        'Admins must see the persisted hybrid pricing mode and its disabled state.');
+    apiExpect((int) ($commissionConfig['json']['data']['embedded_menu_rate_bps'] ?? 0) === 330,
+        'The approved embedded menu commission must be shown in the admin configuration.');
     apiExpect(($commissionConfig['json']['data']['basket_recovery_examples'][0]['customer_total'] ?? '') === '103.33',
         'Admin basket examples must use the configured full-payment cost-recovery formula.');
     $commissionRevision = (int) ($commissionConfig['json']['data']['revision'] ?? 0);
@@ -279,12 +291,13 @@ try {
         'expected_revision' => $commissionRevision,
         'enabled' => true,
         'pricing_mode' => 'basket_cost_recovery',
+        'embedded_menu_rate_bps' => 330,
         'reference_base_subtotal' => '97.00',
         'payfast_percent_bps' => 320,
         'payfast_fixed_fee' => '2.00',
         'whatsapp_per_order' => '1.02',
         'email_cost' => '0.00',
-        'reason' => 'Enable Option B basket cost recovery',
+        'reason' => 'Enable hybrid menu and service-fee pricing',
     ], [
         'X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -293,12 +306,12 @@ try {
         && ($commissionUpdate['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery'
         && ($commissionUpdate['json']['data']['status'] ?? '') === 'active'
         && ($commissionUpdate['json']['data']['enabled'] ?? false) === true,
-        'An administrator must be able to enable the centrally configured Option B recovery assumptions.');
+        'An administrator must be able to enable the centrally configured hybrid pricing assumptions.');
     $flatModeRejected = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision + 1,
         'pricing_mode' => 'flat_commission',
         'enabled' => true,
-        'reason' => 'Fixed per-item pricing is not supported for Option B',
+        'reason' => 'Fixed per-item pricing is not supported for hybrid pricing',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     apiExpect(($flatModeRejected['json']['success'] ?? true) === false,
         'The admin API must reject fixed per-item commission mode.');
@@ -317,11 +330,11 @@ try {
     apiExpect(($disabledCommission['json']['success'] ?? false)
         && ($disabledCommission['json']['data']['status'] ?? '') === 'draft'
         && ($disabledCommission['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
-        'Disabling recovery must preserve Option B configuration without changing stored menu prices.');
+        'Disabling hybrid pricing must preserve its configuration without changing stored menu prices.');
     $reenabledCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => $commissionRevision + 2,
         'enabled' => true,
-        'reason' => 'Enable Option B for basket integration checks',
+        'reason' => 'Enable hybrid pricing for basket integration checks',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     apiExpect(($reenabledCommission['json']['success'] ?? false)
         && ($reenabledCommission['json']['data']['status'] ?? '') === 'active'
@@ -453,7 +466,7 @@ try {
     }
     $minimumOrder = (float) $pdo->query('SELECT minimum_order_amount FROM business_settings WHERE id = 1')->fetchColumn();
     $testProductPrice = max(10.00, $minimumOrder + 1.00);
-    $testSellingPrice = $testProductPrice;
+    $testSellingPrice = apiEmbeddedMenuPriceCents((int) round($testProductPrice * 100)) / 100;
     $createdProduct = apiRequest('POST', '/admin/products', [
         'category_id' => $categoryId,
         'name' => 'Cart API check ' . bin2hex(random_bytes(4)),
@@ -484,8 +497,8 @@ try {
         'Origin: https://foodbyks.netlify.app',
     ], $adminCookieFile);
     apiExpect($secondCreatedProduct['status'] === 201 && ($secondCreatedProduct['json']['success'] ?? false)
-        && (float) ($secondCreatedProduct['json']['data']['selling_price'] ?? -1) === 22.00,
-        'A second new menu item must preserve the restaurant base price under active basket recovery.');
+        && (float) ($secondCreatedProduct['json']['data']['selling_price'] ?? -1) === 20.66,
+        'A second new menu item must expose its stable embedded-commission menu price.');
     $secondProductId = (int) ($secondCreatedProduct['json']['data']['id'] ?? 0);
     $adminProducts = apiRequest('GET', '/admin/products', null, ['Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $adminProduct = null;
@@ -496,7 +509,7 @@ try {
         && (float) ($adminProduct['base_price'] ?? -1) === $testProductPrice
         && (float) ($adminProduct['selling_price'] ?? -1) === $testSellingPrice
         && isset($adminProduct['proposed_selling_price']),
-        'Admin products must distinguish the unchanged base price from basket-adjusted checkout prices.');
+        'Admin products must distinguish the unchanged base price from the published customer menu price.');
     $basePriceUpdate = apiRequest('PUT', '/admin/products/' . $productId, [
         'category_id' => $categoryId,
         'name' => $adminProduct['name'],
@@ -528,7 +541,7 @@ try {
     $publicFixtureProduct = apiRequest('GET', '/products/' . $productId);
     apiExpect((float) ($publicFixtureProduct['json']['data']['price'] ?? -1) === $testSellingPrice
         && !array_key_exists('base_price', $publicFixtureProduct['json']['data'] ?? []),
-        'Public product price must remain the menu base price and must not expose internal cost assumptions.');
+        'Public product price must equal the published menu price without exposing the underlying base price.');
 
     $liveCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $reenabledCommission['json']['data']['revision'],
@@ -538,9 +551,9 @@ try {
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $repricedExistingProduct = apiRequest('GET', '/products/' . $productId);
     apiExpect(($liveCommission['json']['success'] ?? false)
-        && (float) ($repricedExistingProduct['json']['data']['price'] ?? -1) === $testProductPrice
+        && (float) ($repricedExistingProduct['json']['data']['price'] ?? -1) === $testSellingPrice
         && (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn() === $testProductPrice,
-        'Basket mode must retain base product prices in the menu and never apply a fixed item markup.');
+        'Hybrid mode must publish the embedded item price without overwriting the stored base price.');
     $restoreCommission = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $liveCommission['json']['data']['revision'],
         'enabled' => true,
@@ -563,8 +576,12 @@ try {
     $cartViewAfterAdd = apiRequest('GET', '/cart', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
     apiExpect((float) ($cartViewAfterAdd['json']['data']['items'][0]['unit_price'] ?? -1) === $testSellingPrice,
         'Client-supplied cart prices and ownership fields must not affect the server result.');
-    apiExpect((float) ($cartViewAfterAdd['json']['data']['total'] ?? -1) === $testSellingPrice,
-        'Cart totals must use the exact basket-recovered price calculated by the backend.');
+    $testBaseCents = (int) round($testProductPrice * 100);
+    $testTargetTotalCents = apiRecoveryTargetCents($testBaseCents);
+    apiExpect((float) ($cartViewAfterAdd['json']['data']['subtotal'] ?? -1) === $testSellingPrice
+        && (float) ($cartViewAfterAdd['json']['data']['service_fee'] ?? -1) === ($testTargetTotalCents - (int) round($testSellingPrice * 100)) / 100
+        && (float) ($cartViewAfterAdd['json']['data']['total'] ?? -1) === $testTargetTotalCents / 100,
+        'Cart item prices must match the menu and show the remaining recovery separately as a service fee.');
     $legacyFreeDeliveryValidation = apiRequest('POST', '/promotions/validate-cart', ['code' => $freeDeliveryCode], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -985,7 +1002,7 @@ try {
     apiExpect((int) $raceOrderCheck->fetchColumn() === 1,
         'Exactly one collection order must persist without an address, including when an address ID is supplied.');
     $snapshotQuery = $pdo->prepare(
-        "SELECT o.id, o.customer_id, o.subtotal, o.base_subtotal, o.commission_gross_amount,
+        "SELECT o.id, o.customer_id, o.subtotal, o.service_fee_amount, o.base_subtotal, o.commission_gross_amount,
                 o.commission_rate_bps, o.commission_email_cost_estimate, p.amount AS payment_amount, oi.unit_price,
                 oi.product_id, oi.base_unit_price, oi.commission_unit_amount, oi.commission_rate_bps AS item_rate_bps
          FROM orders o
@@ -1004,10 +1021,12 @@ try {
     }
     $secondSnapshot = $orderSnapshotsByProduct[$secondProductId] ?? null;
     $orderSnapshot = $orderSnapshotsByProduct[$productId] ?? null;
-    $expectedOrderBaseTotal = round($currentBasePrice + 20.00, 2);
-    $expectedOrderNumerator = ((int) round($expectedOrderBaseTotal * 100) + 302) * 10000;
-    $expectedOrderTotalCents = intdiv($expectedOrderNumerator, 9680)
-        + ($expectedOrderNumerator % 9680 === 0 ? 0 : 1);
+    $currentBasePriceCents = (int) round($currentBasePrice * 100);
+    $expectedOrderBaseTotalCents = $currentBasePriceCents + 2000;
+    $expectedOrderBaseTotal = $expectedOrderBaseTotalCents / 100;
+    $expectedMenuSubtotalCents = apiEmbeddedMenuPriceCents($currentBasePriceCents)
+        + apiEmbeddedMenuPriceCents(2000);
+    $expectedOrderTotalCents = apiRecoveryTargetCents($expectedOrderBaseTotalCents);
     $expectedOrderTotal = $expectedOrderTotalCents / 100;
     $snapshotItemFinalCents = array_sum(array_map(
         static fn(array $row): int => (int) round((float) $row['unit_price'] * (int) $row['quantity']),
@@ -1020,23 +1039,25 @@ try {
     apiExpect(count($orderSnapshots) === 2
         && $orderSnapshot !== null
         && $secondSnapshot !== null
-        && (int) $orderSnapshot['commission_rate_bps'] === 0
+        && (int) $orderSnapshot['commission_rate_bps'] === 330
         && (float) $orderSnapshot['base_unit_price'] === $currentBasePrice
         && (float) $orderSnapshot['unit_price'] >= $currentBasePrice
-        && (int) $orderSnapshot['item_rate_bps'] === 0
+        && (int) $orderSnapshot['item_rate_bps'] === 330
         && (float) $secondSnapshot['base_unit_price'] === 20.00
         && (float) $secondSnapshot['unit_price'] >= 20.00
-        && (int) $secondSnapshot['item_rate_bps'] === 0
+        && (int) $secondSnapshot['item_rate_bps'] === 330
         && (float) $orderSnapshot['base_subtotal'] === $expectedOrderBaseTotal
         && (float) $orderSnapshot['commission_gross_amount'] === round($expectedOrderTotal - $expectedOrderBaseTotal, 2)
         && (float) $orderSnapshot['commission_email_cost_estimate'] === 0.00
         && (float) $orderSnapshot['payment_amount'] === $expectedOrderTotal
-        && (float) $orderSnapshot['subtotal'] === $expectedOrderTotal
-        && $snapshotItemFinalCents === $expectedOrderTotalCents
-        && $snapshotRecoveryCents === (int) round(($expectedOrderTotal - $expectedOrderBaseTotal) * 100),
-        'Multi-item checkout must persist reconciled basket allocations, original-price snapshots, and the matching PayFast amount.');
+        && (float) $orderSnapshot['subtotal'] === $expectedMenuSubtotalCents / 100
+        && (float) $orderSnapshot['service_fee_amount'] === ($expectedOrderTotalCents - $expectedMenuSubtotalCents) / 100
+        && $snapshotItemFinalCents === $expectedMenuSubtotalCents
+        && $snapshotRecoveryCents === $expectedMenuSubtotalCents - $expectedOrderBaseTotalCents,
+        'Multi-item checkout must keep published item prices stable, snapshot embedded commission and service fee, and charge the matching PayFast total.');
     $historicalOrderId = (int) $orderSnapshot['id'];
     $historicalSubtotal = (float) $orderSnapshot['subtotal'];
+    $historicalServiceFee = (float) $orderSnapshot['service_fee_amount'];
     $historicalItemPrice = (float) $orderSnapshot['unit_price'];
     $historicalRateChange = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $restoreCommission['json']['data']['revision'],
@@ -1045,9 +1066,10 @@ try {
         'reason' => 'Verify historical basket order pricing remains fixed',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $historicalOrderQuery = $pdo->prepare(
-        'SELECT o.subtotal, oi.unit_price
+        'SELECT o.subtotal, o.service_fee_amount, p.amount, oi.unit_price
          FROM orders o
          JOIN order_items oi ON oi.order_id = o.id
+         JOIN payments p ON p.order_id = o.id
          WHERE o.id = ? AND oi.product_id = ?'
     );
     $historicalOrderQuery->execute([$historicalOrderId, $productId]);
@@ -1055,6 +1077,8 @@ try {
     apiExpect(($historicalRateChange['json']['success'] ?? false)
         && $historicalOrderAfterRateChange !== false
         && (float) $historicalOrderAfterRateChange['subtotal'] === $historicalSubtotal
+        && (float) $historicalOrderAfterRateChange['service_fee_amount'] === $historicalServiceFee
+        && (float) $historicalOrderAfterRateChange['amount'] === $expectedOrderTotal
         && (float) $historicalOrderAfterRateChange['unit_price'] === $historicalItemPrice,
         'Changing current commission settings must not recalculate historical order or item prices.');
     $restoreCommission = apiRequest('PUT', '/admin/commission/config', [
@@ -1080,12 +1104,13 @@ try {
     $basketModeConfig = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $restoreCommission['json']['data']['revision'],
         'pricing_mode' => 'basket_cost_recovery',
+        'embedded_menu_rate_bps' => 330,
         'enabled' => true,
         'reason' => 'Exercise basket-level cost recovery checkout',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     apiExpect(($basketModeConfig['json']['success'] ?? false)
         && ($basketModeConfig['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery',
-        'An administrator must be able to select basket-level recovery through the existing commission settings.');
+        'An administrator must be able to enable hybrid menu and service-fee pricing.');
     foreach ([$productId, $secondProductId] as $basketProductId) {
         $added = apiRequest('POST', '/cart/items', ['product_id' => $basketProductId, 'quantity' => 1], [
             'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
@@ -1094,16 +1119,18 @@ try {
         apiExpect(($added['json']['success'] ?? false), 'Basket recovery integration items must be addable to the cart.');
     }
     $basketCart = apiRequest('GET', '/cart', null, ['Origin: https://foodbyks.netlify.app'], $cookieFile);
-    $basketBaseSubtotalCents = (int) round((
-        (float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn()
-        + (float) $pdo->query('SELECT price FROM products WHERE id = ' . $secondProductId)->fetchColumn()
-    ) * 100);
-    $basketNumerator = ($basketBaseSubtotalCents + 302) * 10000;
-    $expectedBasketTotalCents = intdiv($basketNumerator, 9680)
-        + ($basketNumerator % 9680 === 0 ? 0 : 1);
+    $basketFirstBaseCents = (int) round((float) $pdo->query('SELECT price FROM products WHERE id = ' . $productId)->fetchColumn() * 100);
+    $basketSecondBaseCents = (int) round((float) $pdo->query('SELECT price FROM products WHERE id = ' . $secondProductId)->fetchColumn() * 100);
+    $basketBaseSubtotalCents = $basketFirstBaseCents + $basketSecondBaseCents;
+    $basketMenuSubtotalCents = apiEmbeddedMenuPriceCents($basketFirstBaseCents)
+        + apiEmbeddedMenuPriceCents($basketSecondBaseCents);
+    $expectedBasketTotalCents = apiRecoveryTargetCents($basketBaseSubtotalCents);
+    $expectedBasketServiceFeeCents = $expectedBasketTotalCents - $basketMenuSubtotalCents;
     apiExpect(($basketCart['json']['data']['pricing_mode'] ?? '') === 'basket_cost_recovery'
+        && (int) round((float) ($basketCart['json']['data']['subtotal'] ?? -1) * 100) === $basketMenuSubtotalCents
+        && (int) round((float) ($basketCart['json']['data']['service_fee'] ?? -1) * 100) === $expectedBasketServiceFeeCents
         && abs((float) ($basketCart['json']['data']['total'] ?? -1) - $expectedBasketTotalCents / 100) < 0.001,
-        'Basket cart pricing must use the original paid subtotal, fixed costs, and percentage cost recovery.');
+        'The cart must keep menu prices stable and disclose the residual service fee separately.');
     $basketPreview = apiRequest('POST', '/checkout/preview', ['fulfilment_type' => 'collection'], [
         'X-CSRF-Token: ' . $profileAfterRejectedWrites['headers']['x-csrf-token'],
         'Origin: https://foodbyks.netlify.app',
@@ -1111,11 +1138,12 @@ try {
     apiExpect(($basketPreview['json']['success'] ?? false)
         && ($basketPreview['json']['data']['discounts_embedded_in_item_prices'] ?? false) === true
         && abs((float) ($basketPreview['json']['data']['total'] ?? -1) - $expectedBasketTotalCents / 100) < 0.001
+        && (int) round((float) ($basketPreview['json']['data']['service_fee'] ?? -1) * 100) === $expectedBasketServiceFeeCents
         && array_sum(array_map(
             static fn(array $item): int => (int) round((float) ($item['line_total'] ?? 0) * 100),
             $basketPreview['json']['data']['items'] ?? []
-        )) === $expectedBasketTotalCents,
-        'Basket checkout preview item prices must reconcile exactly to the basket total without a separate recovery charge.');
+        )) === $basketMenuSubtotalCents,
+        'Checkout must show the exact published item subtotal separately from the service fee.');
     $basketSlot = null;
     for ($offset = 0; $offset <= 30 && $basketSlot === null; $offset++) {
         $date = (new DateTimeImmutable('today', new DateTimeZone('Africa/Johannesburg')))->modify('+' . $offset . ' days')->format('Y-m-d');
@@ -1127,7 +1155,7 @@ try {
             }
         }
     }
-    apiExpect(is_array($basketSlot), 'Basket recovery checkout must have a valid collection slot.');
+    apiExpect(is_array($basketSlot), 'Hybrid pricing checkout must have a valid collection slot.');
     $basketSubmit = apiRequest('POST', '/checkout/submit', [
         'fulfilment_type' => 'collection',
         'requested_window_start' => $basketSlot['start'],
@@ -1139,10 +1167,10 @@ try {
     ], $cookieFile);
     apiExpect(($basketSubmit['json']['success'] ?? false)
         && ($basketSubmit['json']['data']['order']['pricing_mode'] ?? '') === 'basket_cost_recovery',
-        'Basket recovery checkout submission must expose its saved pricing mode on the trusted order and create PayFast setup.');
+        'Hybrid pricing checkout submission must preserve its pricing mode and create PayFast setup.');
     $basketOrderId = (int) ($basketSubmit['json']['data']['order']['id'] ?? 0);
     $basketSnapshotQuery = $pdo->prepare(
-        'SELECT o.pricing_mode, o.subtotal, o.base_subtotal, o.commission_gross_amount,
+        'SELECT o.pricing_mode, o.subtotal, o.service_fee_amount, o.base_subtotal, o.commission_gross_amount,
                 o.discounted_base_subtotal, p.amount AS payment_amount,
                 SUM(oi.pricing_final_line_total) AS item_final_total,
                 SUM(oi.pricing_recovery_line_amount) AS item_recovery_total
@@ -1156,15 +1184,16 @@ try {
     $basketSnapshot = $basketSnapshotQuery->fetch(PDO::FETCH_ASSOC);
     apiExpect($basketSnapshot !== false
         && $basketSnapshot['pricing_mode'] === 'basket_cost_recovery'
-        && (float) $basketSnapshot['subtotal'] === $expectedBasketTotalCents / 100
+        && (float) $basketSnapshot['subtotal'] === $basketMenuSubtotalCents / 100
+        && (float) $basketSnapshot['service_fee_amount'] === $expectedBasketServiceFeeCents / 100
         && (float) $basketSnapshot['base_subtotal'] === $basketBaseSubtotalCents / 100
         && (float) $basketSnapshot['discounted_base_subtotal'] === $basketBaseSubtotalCents / 100
         && (float) $basketSnapshot['commission_gross_amount'] === ($expectedBasketTotalCents - $basketBaseSubtotalCents) / 100
-        && (float) $basketSnapshot['item_final_total'] === $expectedBasketTotalCents / 100
-        && (float) $basketSnapshot['item_recovery_total'] === ($expectedBasketTotalCents - $basketBaseSubtotalCents) / 100
+        && (float) $basketSnapshot['item_final_total'] === $basketMenuSubtotalCents / 100
+        && (float) $basketSnapshot['item_recovery_total'] === 0.0
         && (float) $basketSnapshot['payment_amount'] === $expectedBasketTotalCents / 100,
-        'Basket orders, order-item recovery allocations, and PayFast amounts must persist the same server-calculated total.');
-    $basketHistoricalTotal = (float) $basketSnapshot['subtotal'];
+        'Order snapshots must persist menu lines and service fee separately while matching the PayFast amount.');
+    $basketHistoricalTotal = (float) $basketSnapshot['subtotal'] + (float) $basketSnapshot['service_fee_amount'];
     $basketRateChange = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $basketModeConfig['json']['data']['revision'],
         'pricing_mode' => 'basket_cost_recovery',
@@ -1173,15 +1202,15 @@ try {
         'reason' => 'Verify basket recovery assumptions do not change historical orders',
     ], ['X-CSRF-Token: ' . $adminMe['headers']['x-csrf-token'], 'Origin: https://foodbyks.netlify.app'], $adminCookieFile);
     $basketHistoricalCheck = $pdo->prepare(
-        'SELECT o.subtotal, p.amount FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.id = ?'
+        'SELECT o.subtotal, o.service_fee_amount, p.amount FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.id = ?'
     );
     $basketHistoricalCheck->execute([$basketOrderId]);
     $basketHistoricalAfterChange = $basketHistoricalCheck->fetch(PDO::FETCH_ASSOC);
     apiExpect(($basketRateChange['json']['success'] ?? false)
         && $basketHistoricalAfterChange !== false
-        && (float) $basketHistoricalAfterChange['subtotal'] === $basketHistoricalTotal
+        && (float) $basketHistoricalAfterChange['subtotal'] + (float) $basketHistoricalAfterChange['service_fee_amount'] === $basketHistoricalTotal
         && (float) $basketHistoricalAfterChange['amount'] === $basketHistoricalTotal,
-        'Changing basket recovery assumptions must not change a historical basket order.');
+        'Changing pricing assumptions must not change a historical hybrid-priced order.');
 
     // Recreate the deletion fixture instead of reusing a stale cart item ID.
     $deleteCartAdd = apiRequest('POST', '/cart/items', ['product_id' => $productId, 'quantity' => 1], [

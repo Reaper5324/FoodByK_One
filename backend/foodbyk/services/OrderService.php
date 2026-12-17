@@ -383,7 +383,7 @@ class OrderService {
                     p.status AS payment_status,
                     CONVERT_TZ(o.created_at, '+00:00', '+02:00') AS placed_at_local,
                     CASE WHEN o.pricing_mode = 'basket_cost_recovery'
-                        THEN GREATEST(0, o.subtotal + o.delivery_fee)
+                        THEN GREATEST(0, o.subtotal + COALESCE(o.service_fee_amount, 0) + o.delivery_fee)
                         ELSE GREATEST(0, o.subtotal + o.delivery_fee - o.locked_discount
                             - o.loyalty_points_redeemed + o.loyalty_points_refunded)
                     END AS total
@@ -510,7 +510,7 @@ class OrderService {
                 $basePricesByProduct[$product->id] = $basePriceCents;
                 $sellingPricesByProduct[$product->id] = $sellingPriceCents;
                 $cartSubtotalCents += $unitPriceCents * $cartItem->quantity;
-                $baseSubtotalCents += $basePriceCents * $cartItem->quantity;
+                $baseSubtotalCents += ($basePriceCents + $customizationCents) * $cartItem->quantity;
                 $commissionGrossCents += ($sellingPriceCents - $basePriceCents) * $cartItem->quantity;
                 $lineItems[] = [
                     'cart_item_id' => $cartItem->id,
@@ -520,6 +520,7 @@ class OrderService {
                     'unit_price' => $unitPriceCents / 100,
                     'unit_price_cents' => $unitPriceCents,
                     'base_unit_price_cents' => $basePriceCents,
+                    'cost_basis_unit_price_cents' => $basePriceCents + $customizationCents,
                     'customizations' => $cartItem->customizations,
                 ];
             }
@@ -595,13 +596,15 @@ class OrderService {
                     $loyaltyDiscountCents,
                     $commissionConfiguration->payfast_percent_bps,
                     $commissionConfiguration->payfast_fixed_fee_cents,
-                    $commissionConfiguration->whatsapp_per_order_cents
+                    $commissionConfiguration->whatsapp_per_order_cents,
+                    true
                 );
                 $baseSubtotalCents = $basketPricing['base_subtotal_cents'];
                 $commissionGrossCents = $basketPricing['recovery_cents'];
-                $subtotal = $basketPricing['customer_total_cents'] / 100;
+                $subtotal = $basketPricing['discounted_subtotal_cents'] / 100;
                 $order->locked_discount = 0.0;
                 $order->subtotal = $subtotal;
+                $order->service_fee_amount = $basketPricing['service_fee_cents'] / 100;
                 $dynamicOrderSlices = $basketPricing['slices'];
             } else {
                 $subtotal = $cartSubtotal;
@@ -635,7 +638,7 @@ class OrderService {
                 : ($fulfillmentSubtotalCents / 100);
             $quoteFreeQuantities = $basketPricingEnabled ? [] : $freeQuantitiesByCartItem;
             $quoteTotal = $basketPricingEnabled
-                ? $order->subtotal
+                ? round(max(0.0, $order->subtotal + $order->service_fee_amount + $order->delivery_fee), 2)
                 : max(0.0, $order->subtotal + $order->delivery_fee - $order->locked_discount - $loyaltyDiscount);
             $currentQuoteFingerprint = CheckoutQuote::fingerprint(
                 $customerId,
@@ -660,7 +663,7 @@ class OrderService {
             $order->setCommissionSnapshot(
                 $commissionConfiguration->revision,
                 $commissionConfiguration->status,
-                $basketPricingEnabled ? 0 : $commissionConfiguration->commission_rate_bps,
+                $commissionConfiguration->commission_rate_bps,
                 $baseSubtotalCents,
                 $commissionGrossCents,
                 $commissionConfiguration->whatsapp_per_order_cents,
@@ -670,7 +673,7 @@ class OrderService {
                 $commissionConfiguration->email_cost_cents,
                 $orderPricingMode,
                 $basketPricing['algorithm_version'] ?? null,
-                $basketPricing['discounted_subtotal_cents'] ?? null,
+                $basketPricing['discounted_base_subtotal_cents'] ?? null,
                 $basketPricing ? $promotionDiscountCents : 0,
                 $basketPricing ? $loyaltyDiscountCents : 0
             );
@@ -717,9 +720,15 @@ class OrderService {
                         unit_price: (int) $slice['unit_price_cents'] / 100,
                         customization_json: json_encode($slice['customizations'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
                     );
-                    $orderItem->setCommissionSnapshot($basePriceCents, $recoveryUnitCents, 0);
+                    $orderItem->setCommissionSnapshot(
+                        $basePriceCents,
+                        (int) $slice['free_quantity'] === $quantity
+                            ? 0
+                            : (int) $slice['original_unit_price_cents'] - (int) $slice['cost_basis_unit_price_cents'],
+                        $commissionConfiguration->commission_rate_bps
+                    );
                     $orderItem->setBasketPricingSnapshot(
-                        (int) $slice['base_unit_price_cents'] * $quantity,
+                        (int) $slice['cost_basis_unit_price_cents'] * ($quantity - (int) $slice['free_quantity']),
                         ((int) $slice['promotion_discount_unit_cents'] + (int) $slice['loyalty_discount_unit_cents']) * $quantity,
                         (int) $slice['discounted_unit_price_cents'] * $quantity,
                         $recoveryUnitCents,
@@ -1130,6 +1139,7 @@ $payment = $order->getPayment();
             $quantity = (int) $adjustment['quantity'];
             $basePriceCents = CommissionService::moneyToCents($product->price);
             if ($basePriceCents === null) throw new RuntimeException('An adjusted menu item has an invalid base price.');
+            $sellingPriceCents = $order->sellingPriceCentsForSnapshot($basePriceCents);
             $customizations = $adjustment['customizations'] ?? [];
             $customizationCents = 0;
             foreach ($customizations as $customization) {
@@ -1137,7 +1147,7 @@ $payment = $order->getPayment();
                 if ($priceCents === null) throw new RuntimeException('An adjusted item has an invalid customization price.');
                 $customizationCents += $priceCents;
             }
-            $unitPriceCents = $basePriceCents + $customizationCents;
+            $unitPriceCents = $sellingPriceCents + $customizationCents;
             $freeQuantity = $promotionActive
                 && $promotion->discount_type === Promotion::TYPE_BUY_ONE_GET_ONE
                 && (int) $promotion->target_product_ids[0] === $productId
@@ -1152,6 +1162,7 @@ $payment = $order->getPayment();
                 'unit_price' => $unitPriceCents / 100,
                 'unit_price_cents' => $unitPriceCents,
                 'base_unit_price_cents' => $basePriceCents,
+                'cost_basis_unit_price_cents' => $basePriceCents + $customizationCents,
                 'customizations' => $customizations,
             ];
             if ($freeQuantity > 0) $freeQuantities[$cartItemId] = $freeQuantity;
@@ -1161,6 +1172,7 @@ $payment = $order->getPayment();
                 'quantity' => $quantity,
                 'free_quantity' => $freeQuantity,
                 'base_price_cents' => $basePriceCents,
+                'commission_unit_cents' => $sellingPriceCents - $basePriceCents,
                 'unit_price_cents' => $unitPriceCents,
                 'customizations' => $customizations,
             ];
@@ -1201,6 +1213,7 @@ $payment = $order->getPayment();
         if ($loyaltyDiscountCents === null) throw new RuntimeException('Loyalty discount returned an invalid currency amount.');
 
         $assumptions = $order->basketPricingAssumptions();
+        $hybridPricing = $assumptions['algorithm_version'] === BasketPricingService::HYBRID_ALGORITHM_VERSION;
         $pricing = (new BasketPricingService())->calculate(
             $lineItems,
             $promotionDiscountCents,
@@ -1210,7 +1223,8 @@ $payment = $order->getPayment();
             $loyaltyDiscountCents,
             (int) $assumptions['payfast_percent_bps'],
             (int) $assumptions['payfast_fixed_fee_cents'],
-            (int) $assumptions['whatsapp_cost_cents']
+            (int) $assumptions['whatsapp_cost_cents'],
+            $hybridPricing
         );
 
         foreach ($order->getItems() as $oldItem) {
@@ -1231,9 +1245,17 @@ $payment = $order->getPayment();
                     unit_price: (int) $slice['unit_price_cents'] / 100,
                     customization_json: json_encode($itemData['customizations'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
                 );
-                $orderItem->setCommissionSnapshot((int) $slice['base_unit_price_cents'], $recoveryUnitCents, 0);
+                $orderItem->setCommissionSnapshot(
+                    (int) $slice['base_unit_price_cents'],
+                    (int) $slice['free_quantity'] === $quantity
+                        ? 0
+                        : (int) $slice['original_unit_price_cents'] - (int) $slice['cost_basis_unit_price_cents'],
+                    (int) $assumptions['commission_rate_bps']
+                );
                 $orderItem->setBasketPricingSnapshot(
-                    (int) $slice['base_unit_price_cents'] * $quantity,
+                    (int) $slice['cost_basis_unit_price_cents'] * ($hybridPricing
+                        ? $quantity - (int) $slice['free_quantity']
+                        : $quantity),
                     ((int) $slice['promotion_discount_unit_cents'] + (int) $slice['loyalty_discount_unit_cents']) * $quantity,
                     (int) $slice['discounted_unit_price_cents'] * $quantity,
                     $recoveryUnitCents,
@@ -1243,12 +1265,15 @@ $payment = $order->getPayment();
                 if (!$orderItem->save()) throw new RuntimeException('Unable to save basket-priced adjusted items.');
             }
         }
-        $order->subtotal = $pricing['customer_total_cents'] / 100;
+        $order->subtotal = $hybridPricing
+            ? $pricing['discounted_subtotal_cents'] / 100
+            : $pricing['customer_total_cents'] / 100;
+        $order->service_fee_amount = $pricing['service_fee_cents'] / 100;
         $order->locked_discount = 0.0;
         $order->updateBasketPricingTotals(
             $pricing['base_subtotal_cents'],
             $pricing['recovery_cents'],
-            $pricing['discounted_subtotal_cents'],
+            $pricing['discounted_base_subtotal_cents'],
             $promotionDiscountCents,
             $pricing['loyalty_discount_cents']
         );

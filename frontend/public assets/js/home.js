@@ -126,7 +126,16 @@ function createMealCard(product, index) {
     price.textContent = Number.isFinite(numericPrice)
         ? `${product.price_basis === "basket_starting_price" ? "From " : ""}R${numericPrice.toFixed(2).replace(/\.00$/, "")}`
         : "On the menu";
-    info.append(details, price);
+    const priceWrap = document.createElement("div");
+    priceWrap.className = "meal-price-wrap";
+    priceWrap.appendChild(price);
+    if (product.price_basis === "menu_price_plus_service_fee") {
+        const pricingNote = document.createElement("small");
+        pricingNote.className = "meal-price-note";
+        pricingNote.textContent = "Part of the order cost is included; any remaining service fee is shown in your cart.";
+        priceWrap.appendChild(pricingNote);
+    }
+    info.append(details, priceWrap);
     card.append(link, info);
     return card;
 }
