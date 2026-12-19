@@ -1297,6 +1297,16 @@ $payment = $order->getPayment();
         }
     }
 
+    private function customizationTotalCents(CartItem $item): ?int {
+        $total = 0;
+        foreach ($item->customizations as $customization) {
+            $price = CommissionService::moneyToCents($customization['price_delta'] ?? null);
+            if ($price === null) return null;
+            $total += $price;
+        }
+        return $total;
+    }
+
     private function success(mixed $data): array {
         return ['success' => true, 'data' => $data, 'error' => null];
     }
