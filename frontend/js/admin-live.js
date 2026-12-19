@@ -1525,9 +1525,11 @@ const initializeAdminLive = async () => {
         const config = configResult.data;
         const state = document.createElement("p");
         state.className = "commission-state";
+        state.classList.add("commission-callout");
         state.textContent = `Hybrid menu pricing is ${config.enabled ? "enabled" : "disabled"}. ${config.enabled ? "Menu prices include the embedded commission; any remaining recovery is shown as a separate service fee before checkout." : "Customers currently see the original menu prices without recovery."}`;
         card.appendChild(state);
         const explanation = document.createElement("p");
+        explanation.className = "commission-explanation";
         explanation.textContent = "Each menu item has one stable customer price: its original price plus the configured embedded commission. Paid add-ons remain unchanged. The backend calculates any remaining order-processing recovery as a separately disclosed service fee. Provider values are estimates until verified against merchant settlement; monthly overhead is excluded.";
         card.appendChild(explanation);
 
@@ -1626,6 +1628,7 @@ const initializeAdminLive = async () => {
         examplesHeading.textContent = "Menu price and service-fee examples";
         card.appendChild(examplesHeading);
         const examples = document.createElement("ul");
+        examples.className = "commission-example-list";
         const exampleRows = (config.hybrid_pricing_examples || []).map((example) => ({
             base: example.base_subtotal,
             menu: example.menu_subtotal,
@@ -1634,6 +1637,7 @@ const initializeAdminLive = async () => {
         }));
         exampleRows.forEach((example) => {
             const item = document.createElement("li");
+            item.className = "commission-example";
             item.textContent = `Base R${example.base} → menu items R${example.menu} + service fee R${example.service} = R${example.customer}`;
             examples.appendChild(item);
         });
@@ -1644,9 +1648,11 @@ const initializeAdminLive = async () => {
         card.appendChild(historyHeading);
         const historyResult = await apiGet("/admin/commission/history");
         const historyList = document.createElement("ul");
+        historyList.className = "commission-history-list";
         if (historyResult?.success && Array.isArray(historyResult.data)) {
             historyResult.data.forEach((entry) => {
                 const item = document.createElement("li");
+                item.className = "commission-history-item";
                 item.textContent = `Revision ${entry.revision} · ${entry.admin_name || "Former admin"} · ${entry.reason} · ${entry.created_at}`;
                 historyList.appendChild(item);
             });
