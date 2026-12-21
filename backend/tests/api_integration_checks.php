@@ -827,29 +827,6 @@ try {
         }
     }
     } finally {
-        if ($originalCommissionConfig !== false && is_array($originalCommissionConfig)) {
-            $currentRevision = (int) $pdo->query('SELECT revision FROM commission_configurations WHERE id = 1')->fetchColumn();
-            $restoreConfig = $pdo->prepare(
-                'UPDATE commission_configurations
-                 SET revision = ?, status = ?, pricing_mode = ?, commission_rate_bps = ?, reference_base_subtotal = ?,
-                     payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?, email_cost = ?,
-                     source_label = ?, source_notes = ?, updated_by = NULL
-                 WHERE id = 1'
-            );
-            $restoreConfig->execute([
-                $currentRevision + 1,
-                $originalCommissionConfig['status'],
-                $originalCommissionConfig['pricing_mode'],
-                $originalCommissionConfig['commission_rate_bps'],
-                $originalCommissionConfig['reference_base_subtotal'],
-                $originalCommissionConfig['payfast_percent_bps'],
-                $originalCommissionConfig['payfast_fixed_fee'],
-                $originalCommissionConfig['whatsapp_per_order'],
-                $originalCommissionConfig['email_cost'],
-                $originalCommissionConfig['source_label'],
-                $originalCommissionConfig['source_notes'],
-            ]);
-        }
         $pdo->exec('UPDATE business_settings SET delivery_enabled = 0 WHERE id = 1');
     }
 
@@ -1004,7 +981,8 @@ try {
     $snapshotQuery = $pdo->prepare(
         "SELECT o.id, o.customer_id, o.subtotal, o.service_fee_amount, o.base_subtotal, o.commission_gross_amount,
                 o.commission_rate_bps, o.commission_email_cost_estimate, p.amount AS payment_amount, oi.unit_price,
-                oi.product_id, oi.base_unit_price, oi.commission_unit_amount, oi.commission_rate_bps AS item_rate_bps
+                oi.product_id, oi.quantity, oi.base_unit_price, oi.commission_unit_amount,
+                oi.commission_rate_bps AS item_rate_bps
          FROM orders o
          JOIN order_items oi ON oi.order_id = o.id
          JOIN payments p ON p.order_id = o.id
@@ -1023,17 +1001,17 @@ try {
     $orderSnapshot = $orderSnapshotsByProduct[$productId] ?? null;
     $currentBasePriceCents = (int) round($currentBasePrice * 100);
     $expectedOrderBaseTotalCents = $currentBasePriceCents + 2000;
-    $expectedOrderBaseTotal = $expectedOrderBaseTotalCents / 100;
+    $expectedOrderBaseTotal = (float) ($expectedOrderBaseTotalCents / 100);
     $expectedMenuSubtotalCents = apiEmbeddedMenuPriceCents($currentBasePriceCents)
         + apiEmbeddedMenuPriceCents(2000);
     $expectedOrderTotalCents = apiRecoveryTargetCents($expectedOrderBaseTotalCents);
     $expectedOrderTotal = $expectedOrderTotalCents / 100;
     $snapshotItemFinalCents = array_sum(array_map(
-        static fn(array $row): int => (int) round((float) $row['unit_price'] * (int) $row['quantity']),
+        static fn(array $row): int => (int) round((float) $row['unit_price'] * 100) * (int) $row['quantity'],
         $orderSnapshots
     ));
     $snapshotRecoveryCents = array_sum(array_map(
-        static fn(array $row): int => (int) round((float) $row['commission_unit_amount'] * (int) $row['quantity']),
+        static fn(array $row): int => (int) round((float) $row['commission_unit_amount'] * 100) * (int) $row['quantity'],
         $orderSnapshots
     ));
     apiExpect(count($orderSnapshots) === 2
@@ -1186,14 +1164,15 @@ try {
         && $basketSnapshot['pricing_mode'] === 'basket_cost_recovery'
         && (float) $basketSnapshot['subtotal'] === $basketMenuSubtotalCents / 100
         && (float) $basketSnapshot['service_fee_amount'] === $expectedBasketServiceFeeCents / 100
-        && (float) $basketSnapshot['base_subtotal'] === $basketBaseSubtotalCents / 100
-        && (float) $basketSnapshot['discounted_base_subtotal'] === $basketBaseSubtotalCents / 100
+        && (int) round((float) $basketSnapshot['base_subtotal'] * 100) === $basketBaseSubtotalCents
+        && (int) round((float) $basketSnapshot['discounted_base_subtotal'] * 100) === $basketBaseSubtotalCents
         && (float) $basketSnapshot['commission_gross_amount'] === ($expectedBasketTotalCents - $basketBaseSubtotalCents) / 100
         && (float) $basketSnapshot['item_final_total'] === $basketMenuSubtotalCents / 100
         && (float) $basketSnapshot['item_recovery_total'] === 0.0
         && (float) $basketSnapshot['payment_amount'] === $expectedBasketTotalCents / 100,
         'Order snapshots must persist menu lines and service fee separately while matching the PayFast amount.');
-    $basketHistoricalTotal = (float) $basketSnapshot['subtotal'] + (float) $basketSnapshot['service_fee_amount'];
+    $basketHistoricalTotalCents = (int) round((float) $basketSnapshot['subtotal'] * 100)
+        + (int) round((float) $basketSnapshot['service_fee_amount'] * 100);
     $basketRateChange = apiRequest('PUT', '/admin/commission/config', [
         'expected_revision' => (int) $basketModeConfig['json']['data']['revision'],
         'pricing_mode' => 'basket_cost_recovery',
@@ -1208,8 +1187,9 @@ try {
     $basketHistoricalAfterChange = $basketHistoricalCheck->fetch(PDO::FETCH_ASSOC);
     apiExpect(($basketRateChange['json']['success'] ?? false)
         && $basketHistoricalAfterChange !== false
-        && (float) $basketHistoricalAfterChange['subtotal'] + (float) $basketHistoricalAfterChange['service_fee_amount'] === $basketHistoricalTotal
-        && (float) $basketHistoricalAfterChange['amount'] === $basketHistoricalTotal,
+        && (int) round((float) $basketHistoricalAfterChange['subtotal'] * 100)
+            + (int) round((float) $basketHistoricalAfterChange['service_fee_amount'] * 100) === $basketHistoricalTotalCents
+        && (int) round((float) $basketHistoricalAfterChange['amount'] * 100) === $basketHistoricalTotalCents,
         'Changing pricing assumptions must not change a historical hybrid-priced order.');
 
     // Recreate the deletion fixture instead of reusing a stale cart item ID.
@@ -1250,6 +1230,29 @@ try {
 
     echo "API integration and security checks passed.\n";
 } finally {
+    if ($originalCommissionConfig !== false && is_array($originalCommissionConfig)) {
+        $currentRevision = (int) $pdo->query('SELECT revision FROM commission_configurations WHERE id = 1')->fetchColumn();
+        $restoreConfig = $pdo->prepare(
+            'UPDATE commission_configurations
+             SET revision = ?, status = ?, pricing_mode = ?, commission_rate_bps = ?, reference_base_subtotal = ?,
+                 payfast_percent_bps = ?, payfast_fixed_fee = ?, whatsapp_per_order = ?, email_cost = ?,
+                 source_label = ?, source_notes = ?, updated_by = NULL
+             WHERE id = 1'
+        );
+        $restoreConfig->execute([
+            $currentRevision + 1,
+            $originalCommissionConfig['status'],
+            $originalCommissionConfig['pricing_mode'],
+            $originalCommissionConfig['commission_rate_bps'],
+            $originalCommissionConfig['reference_base_subtotal'],
+            $originalCommissionConfig['payfast_percent_bps'],
+            $originalCommissionConfig['payfast_fixed_fee'],
+            $originalCommissionConfig['whatsapp_per_order'],
+            $originalCommissionConfig['email_cost'],
+            $originalCommissionConfig['source_label'],
+            $originalCommissionConfig['source_notes'],
+        ]);
+    }
     if ($originalDeliveryEnabled !== null) {
         $pdo->prepare('UPDATE business_settings SET delivery_enabled = ? WHERE id = 1')->execute([$originalDeliveryEnabled]);
     }

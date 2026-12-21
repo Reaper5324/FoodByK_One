@@ -51,8 +51,8 @@ expect(BasketPricingService::customerTotalCents(8000, 320, 200, 102) === 8577,
     'Basket recovery must round the required customer total upward to avoid under-recovery.');
 expect(BasketPricingService::customerTotalCents(10000, 320, 200, 102) === 10643,
     'R100 basket cost recovery must follow (P + R3.02) / 0.968; this rounds up to R106.43.');
-expect(BasketPricingService::customerTotalCents(53000, 320, 200, 102) === 55064,
-    'The R530 two-item example must produce R550.64 before item allocation.');
+expect(BasketPricingService::customerTotalCents(53000, 320, 200, 102) === 55065,
+    'The R530 two-item example must round up to R550.65 before item allocation.');
 $twoItemBasket = (new BasketPricingService())->calculate(
     [
         [
@@ -73,10 +73,10 @@ $twoItemBasket = (new BasketPricingService())->calculate(
     200,
     102
 );
-expect($twoItemBasket['customer_total_cents'] === 55064
-    && array_sum(array_column($twoItemBasket['slices'], 'line_total_cents')) === 55064,
-    'R80 and R450 items must reconcile to the R550.64 basket total after proportional allocation.');
-expect($twoItemBasket['slices'][0]['line_total_cents'] + $twoItemBasket['slices'][1]['line_total_cents'] === 55064,
+expect($twoItemBasket['customer_total_cents'] === 55065
+    && array_sum(array_column($twoItemBasket['slices'], 'line_total_cents')) === 55065,
+    'R80 and R450 items must reconcile to the R550.65 basket total after proportional allocation.');
+expect($twoItemBasket['slices'][0]['line_total_cents'] + $twoItemBasket['slices'][1]['line_total_cents'] === 55065,
     'Two-item adjusted subtotals must sum exactly to the final basket payment.');
 $multipleQuantityBasket = (new BasketPricingService())->calculate(
     [[
@@ -94,7 +94,7 @@ $multipleQuantityBasket = (new BasketPricingService())->calculate(
 );
 expect($multipleQuantityBasket['customer_total_cents'] === 15808
     && array_sum(array_column($multipleQuantityBasket['slices'], 'line_total_cents')) === 15808
-    && $multipleQuantityBasket['recovery_cents'] === 809,
+    && $multipleQuantityBasket['recovery_cents'] === 808,
     'Multiple quantities must apply one basket fixed cost and reconcile all unit slices.');
 expect(BasketPricingService::customerTotalCents(0, 320, 200, 102) === 0,
     'An empty basket must not create a recovery charge.');
